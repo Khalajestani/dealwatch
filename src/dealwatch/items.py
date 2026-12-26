@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
 from .models import CATEGORY_KEYS, PRIORITY_KEYS, UNITS, Item, utcnow
+from .services import deals
 from .settings import Settings
 
 FIELDS = (
@@ -152,6 +153,8 @@ def change_item(session: Session, item: Item, changes: dict[str, Any]) -> Item:
 def apply_action(session: Session, item: Item, action: Action, settings: Settings) -> str:
     """One of the quick actions on an item. Returns what happened, in a sentence."""
     now = utcnow()
+    if action in ("bought", "already_bought"):
+        deals.bought(session, item, now)
     if action == "bought":
         item.last_bought_at = now
         item.snooze_until = now + timedelta(days=settings.bought_snooze_days)
@@ -160,7 +163,8 @@ def apply_action(session: Session, item: Item, action: Action, settings: Setting
         item.status, item.bought_at, item.last_bought_at = "bought", now, now
         msg = "Moved to Purchased: no more checks or deals for it."
     elif action == "undo_bought":
-        item.status, item.bought_at = "active", None
+        item.status, item.bought_at, item.snooze_until = "active", None, None
+        deals.undo_bought(session, item)
         msg = "Back on the list."
     elif action == "pause":
         item.active = False

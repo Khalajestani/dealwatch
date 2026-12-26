@@ -17,89 +17,48 @@ def test_unit_price():
     assert unit_price(4.99, 0) is None
 
 
-def test_discount_vs_baseline_is_a_deal():
-    a = assess_offer(
-        price=4.99,
-        unit_price_value=0.62,
-        list_price=None,
-        promo_type="none",
-        confidence=0.9,
-        baseline=Baseline(value=0.86, basis="unit", n=4),
-        item=_item(),
+def _assess(price, per_unit=None, *, was=None, sure=0.8, usual=None, n=5, lowest=None, cheapest=None, **item):
+    basis = "unit" if per_unit is not None else "pack"
+    return assess_offer(
+        price=price,
+        unit_price_value=per_unit,
+        list_price=was,
+        confidence=sure,
+        baseline=Baseline(value=usual, basis=basis, n=n, lowest=lowest) if usual else Baseline(),
+        item=_item(**item),
         settings=Settings(),
+        cheapest=cheapest,
     )
-    assert a.is_deal and a.discount_vs_baseline == 27.9 and "below" in a.reasons[0]
-    assert a.score > 25
 
 
-def test_small_discount_is_not_a_deal():
-    a = assess_offer(
-        price=6.50,
-        unit_price_value=0.81,
-        list_price=None,
-        promo_type="none",
-        confidence=0.9,
-        baseline=Baseline(value=0.86, basis="unit", n=4),
-        item=_item(),
-        settings=Settings(),
-    )
-    assert not a.is_deal and a.discount_pct == 5.8
+def test_history_decides_and_the_priority_sets_the_bar():
+    a = _assess(4.99, 0.62, usual=0.86, lowest=0.70)
+    assert a.is_deal and a.discount_pct == 27.9
+    assert a.reason == "28% under its usual €0.86/roll (5 checks), the lowest so far"
+    assert not _assess(4.99, 0.62, usual=0.86, priority="wishlist").is_deal, "wishlist: only great deals"
+    assert not _assess(6.10, 0.76, usual=0.86).is_deal, "12% is no deal for stock up"
+    assert _assess(6.10, 0.76, usual=0.86, priority="need").is_deal, "but it is when you need it"
 
 
-def test_target_price_beats_threshold():
-    a = assess_offer(
-        price=6.40,
-        unit_price_value=0.80,
-        list_price=None,
-        promo_type="none",
-        confidence=0.9,
-        baseline=Baseline(value=0.86, basis="unit", n=4),
-        item=_item(target_unit_price=0.80),
-        settings=Settings(),
-    )
-    assert a.is_deal and a.under_target and any("unit target" in r for r in a.reasons)
+def test_a_shops_van_price_does_not_make_a_deal_once_there_is_history():
+    # Real finds that were shown as deals: "44% off", yet far above what the item usually costs.
+    assert not _assess(5.99, 0.75, was=10.78, usual=0.38, lowest=0.17).is_deal
+    assert not _assess(2.77, 2.77, was=3.69, usual=1.89, n=1, lowest=1.89, unit="piece").is_deal
 
 
-def test_list_price_discount_without_history():
-    a = assess_offer(
-        price=4.99,
-        unit_price_value=None,
-        list_price=6.99,
-        promo_type="sale",
-        confidence=0.8,
-        baseline=Baseline(),
-        item=_item(unit=None),
-        settings=Settings(),
-    )
-    assert a.is_deal and a.discount_vs_list == 28.6
+def test_without_history_only_a_big_discount_on_the_cheapest_offer_counts():
+    a = _assess(4.99, was=6.99)
+    assert a.is_deal and a.discount_pct == 28.6 and "little history yet" in a.reason
+    assert not _assess(4.99, was=5.99).is_deal, "17% is not enough yet"
+    assert not _assess(4.99, was=6.99, cheapest=4.50).is_deal, "another shop is simply cheaper"
+    assert not _assess(4.99).is_deal, "a promotion without a price to compare is not a deal"
 
 
-def test_promo_without_any_context_needs_confidence():
-    kw = dict(
-        price=4.99,
-        unit_price_value=0.62,
-        list_price=None,
-        promo_type="multibuy",
-        baseline=Baseline(),
-        item=_item(),
-        settings=Settings(),
-    )
-    assert assess_offer(confidence=0.7, **kw).is_deal
-    assert not assess_offer(confidence=0.5, **kw).is_deal
-
-
-def test_low_confidence_blocks_deal():
-    a = assess_offer(
-        price=3.00,
-        unit_price_value=0.38,
-        list_price=None,
-        promo_type="none",
-        confidence=0.2,
-        baseline=Baseline(value=0.86, basis="unit", n=4),
-        item=_item(),
-        settings=Settings(),
-    )
-    assert not a.is_deal and "confidence too low" in a.reasons[-1]
+def test_a_target_is_always_worth_telling_but_an_unsure_price_never():
+    a = _assess(6.40, 0.80, usual=0.86, target_unit_price=0.80)
+    assert a.is_deal and a.under_target and a.reason == "At or under your target of €0.80/roll"
+    assert _assess(4.50, usual=4.60, target_price=4.50, unit=None).is_deal
+    assert not _assess(5.37, 0.17, sure=0.35, usual=0.45).is_deal
 
 
 def test_baseline_median_and_window(session_factory):

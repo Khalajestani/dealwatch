@@ -2,7 +2,7 @@
 {% from "_macros.html" import cat, tile, priority_badge, next_check with context %}
 {% block title %}{{ item.display_name }} · Dealwatch{% endblock %}
 {% block content %}
-<a class="back" href="/items">{{ icon('arrow-left', 'sm') }} Items</a>
+<a class="back" href="/items">{{ icon('arrow-left', 'sm') }} List</a>
 <div class="item-head">
   {{ tile(item) }}
   <div class="row-main">
@@ -39,81 +39,57 @@
 <div class="card price-hero">
   <div>
     <div class="lbl">Best price, last check</div>
-    <div class="big">{{ insight.last.best|money(settings.currency) }}<span class="muted small">{{ insight.unit_label }}</span></div>
+    <div class="big">{{ insight.last.best|per_unit(insight.unit, settings.currency) }}</div>
     <div class="lbl">{{ insight.last.domain }} · {{ insight.last.at|friendly(tz, now) }}</div>
   </div>
   <div>
-    <div class="mid">{% if insight.change_vs_prev_pct is not none %}<span class="{{ 'delta-down' if insight.change_vs_prev_pct < 0 else ('delta-up' if insight.change_vs_prev_pct > 0 else '') }}">{{ '▼' if insight.change_vs_prev_pct < 0 else ('▲' if insight.change_vs_prev_pct > 0 else '=') }} {{ insight.change_vs_prev_pct|abs|round(0)|int }}%</span>{% else %}-{% endif %}</div>
-    <div class="lbl">vs the check before</div>
+    <div class="mid">{{ usual.value|per_unit(insight.unit if usual.basis == 'unit' else none, settings.currency) }}</div>
+    <div class="lbl">usual, over {{ usual.n }} check{{ 's' if usual.n != 1 }}</div>
   </div>
   <div>
-    <div class="mid">{{ insight.low|money(settings.currency) }}</div>
+    <div class="mid">{{ insight.low|per_unit(insight.unit, settings.currency) }}</div>
     <div class="lbl">lowest{% if insight.at_all_time_low %} · <span class="delta-down">now</span>{% else %} · {{ insight.low_at|friendly(tz, now, false) }}{% endif %}</div>
-  </div>
-  <div>
-    <div class="mid">{{ insight.avg_30d|money(settings.currency) if insight.avg_30d is not none else '-' }}</div>
-    <div class="lbl">30-day average</div>
   </div>
 </div>
 <div class="card chart-card">{{ chart_html|safe }}</div>
-<p class="small muted">Trend {{ insight.trend }}{% if insight.trend_pct_per_check is not none %} ({{ '%+.1f'|format(insight.trend_pct_per_check) }}% a check){% endif %}
-  {%- if insight.best_domain %} · cheapest most often at {{ insight.best_domain }} ({{ insight.best_domain_share_pct }}%){% endif %}
-  · on promotion {{ insight.promo_share_pct or 0 }}% of checks · tracked {{ insight.days_tracked }} days · <a href="/items/{{ item.id }}/price_points.csv">CSV</a></p>
+
+{% if deals %}
+<h2>{{ icon('flame', 'sm') }} Deals so far</h2>
+<div class="list">
+  {% for deal in deals %}
+  <a class="row" href="{{ deal.url }}" target="_blank" rel="noopener">
+    <div class="row-main"><div class="row-title">{{ deal.price|money(settings.currency) }} at {{ deal.retailer_domain }}</div><div class="row-sub">{{ deal.first_seen_at|localdate(tz) }} · {{ deal.reason }}</div></div>
+    <div class="row-end"><span class="badge {{ 'ok' if deal.status == 'bought' }}">{{ 'on now' if deal.status == 'open' and not deal.is_over(now.date()) else {'bought': 'bought', 'dismissed': 'not now', 'open': 'ended'}[deal.status] }}</span></div>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
 
 {% if breakdown %}
-<h2>{{ icon('store', 'sm') }} By shop <span class="muted small">{{ 'per ' + (item.unit or 'unit') if insight.basis == 'unit' else 'per pack' }}</span></h2>
+<h2>{{ icon('store', 'sm') }} By shop</h2>
 <div class="table-wrap"><table>
-  <tr><th>Shop</th><th>Lowest</th><th>Average</th><th>Last</th><th>Cheapest</th></tr>
+  <tr><th>Shop</th><th>Lowest</th><th>Average</th><th>Last</th></tr>
   {% for r in breakdown %}
-  <tr><td>{{ r.domain }}<div class="muted small">{{ r.n_offers }} offers, last {{ r.last_seen|friendly(tz, now, false) }}</div></td><td class="num">{{ r.min_price|money(settings.currency) }}</td><td class="num">{{ r.avg_price|money(settings.currency) }}</td><td class="num">{{ r.last_price|money(settings.currency) }}</td><td class="num">{{ r.wins }}×</td></tr>
+  <tr><td>{{ r.domain }}<div class="muted small">seen {{ r.last_seen|friendly(tz, now, false) }}</div></td><td class="num">{{ r.min_price|per_unit(insight.unit, settings.currency) }}</td><td class="num">{{ r.avg_price|per_unit(insight.unit, settings.currency) }}</td><td class="num">{{ r.last_price|per_unit(insight.unit, settings.currency) }}</td></tr>
   {% endfor %}
 </table></div>
 {% endif %}
-
-<details class="more-block"><summary>Price points (one per check) <span class="faint">{{ points|length }}</span></summary>
-<div class="table-wrap"><table>
-  <tr><th>Check</th><th>Offers</th><th>Min</th><th>Avg</th><th>Median</th><th>Max</th>{% if insight.basis == 'unit' %}<th>Min /{{ item.unit }}</th><th>Avg /{{ item.unit }}</th><th>Median /{{ item.unit }}</th>{% endif %}<th>Best offer</th><th>Promo</th></tr>
-  {% for p in points %}
-  <tr>
-    <td class="small">{{ p.observed_at|localtime(tz) }} <a href="/runs/{{ p.run_id }}" class="muted">#{{ p.run_id }}</a></td>
-    <td class="num">{{ p.n_offers }} <span class="muted small">({{ p.n_retailers }} shops)</span></td>
-    <td class="num">{{ p.min_price|money(settings.currency) }}</td><td class="num">{{ p.avg_price|money(settings.currency) }}</td><td class="num">{{ p.median_price|money(settings.currency) }}</td><td class="num">{{ p.max_price|money(settings.currency) }}</td>
-    {% if insight.basis == 'unit' %}<td class="num">{{ p.min_unit_price|money(settings.currency) if p.min_unit_price is not none else '-' }}</td><td class="num">{{ p.avg_unit_price|money(settings.currency) if p.avg_unit_price is not none else '-' }}</td><td class="num">{{ p.median_unit_price|money(settings.currency) if p.median_unit_price is not none else '-' }}</td>{% endif %}
-    <td class="small"><a href="{{ p.best_url }}" target="_blank" rel="noopener">{{ p.best_domain }}</a> {{ p.best_price|money(settings.currency) }}{% if p.best_pack_quantity %} ({{ p.best_pack_quantity|round(2) }} {{ p.unit }}){% endif %}</td>
-    <td class="small">{{ p.promo_count }}/{{ p.n_offers }}{% if p.best_promo_type != 'none' %} · best: {{ p.best_promo_type }}{% endif %}</td>
-  </tr>
-  {% endfor %}
-</table></div>
-</details>
 {% else %}
-<div class="hint">{{ icon('clock') }}<span>No prices yet. The tracker starts with the first price check that finds this item.</span></div>
+<div class="hint">{{ icon('clock') }}<span>No prices yet. They start with the first check that finds this item.</span></div>
 {% endif %}
+{% if last_check and last_check.note %}<p class="small muted">Last check: {{ last_check.note }}</p>{% endif %}
 
 {% if history %}
-<details class="more-block"><summary>All offers seen <span class="faint">{{ history|length }}</span></summary>
-<div class="table-wrap"><table>
-  <tr><th>Seen</th><th>Shop</th><th>Price</th><th>Per unit</th><th>Promo</th><th>vs usual</th><th>Sure</th><th>Listing</th></tr>
-  {% for obs in history %}
-  <tr class="{{ 'deal' if obs.is_deal }}">
-    <td class="small">{{ obs.observed_at|localtime(tz) }} <a href="/runs/{{ obs.run_id }}" class="muted">#{{ obs.run_id }}</a></td>
-    <td>{{ obs.retailer_domain }}</td>
-    <td class="num">{{ obs.price|money(obs.currency) }}{% if obs.list_price %} <span class="muted small">reg. {{ obs.list_price|money(obs.currency) }}</span>{% endif %}</td>
-    <td class="num">{% if obs.unit_price is not none %}{{ obs.unit_price|money(obs.currency) }}/{{ obs.unit }} <span class="muted small">({{ obs.pack_quantity|round(2) }} {{ obs.unit }})</span>{% else %}-{% endif %}</td>
-    <td class="small">{% if obs.promo_type != 'none' %}{{ obs.promo_type }}{% if obs.promo_text %}: {{ obs.promo_text }}{% endif %}{% if obs.valid_until %} (until {{ obs.valid_until.strftime('%d/%m/%Y') }}){% endif %}{% endif %}</td>
-    <td class="small">{{ obs.discount_pct|pct }}{% if obs.is_deal %} <span class="badge deal">{{ icon('flame', 'sm') }} deal</span>{% endif %}</td>
-    <td class="small">{{ (obs.confidence * 100)|round|int }}%</td>
-    <td class="small"><a href="{{ obs.url }}" target="_blank" rel="noopener">{{ obs.title[:70] }}</a>{% if obs.evidence %}<div class="muted">{{ obs.evidence[:160] }}</div>{% endif %}</td>
-  </tr>
-  {% endfor %}
-</table></div>
-</details>
-{% endif %}
-
-{% if checks %}
-<details class="more-block"><summary>Recent checks <span class="faint">{{ checks|length }}</span></summary>
+<details class="more-block"><summary>Offers seen <span class="faint">{{ history|length }}</span></summary>
 <div class="list">
-  {% for c in checks %}<a class="row" href="/runs/{{ c.run_id }}"><span class="badge {{ 'ok' if c.status == 'found' else ('danger' if c.status == 'error' else '') }}">{{ c.status.replace('_', ' ') }}</span><div class="row-main small">#{{ c.run_id }}{% if c.note %} · {{ c.note }}{% endif %}</div>{{ icon('chevron', 'sm') }}</a>{% endfor %}
+  {% for obs in history %}
+  <a class="row" href="{{ obs.url }}" target="_blank" rel="noopener">
+    <div class="row-main"><div class="row-title">{{ obs.title[:90] }}</div><div class="row-sub">{{ obs.observed_at|localdate(tz) }} · {{ obs.retailer_domain }}{% if obs.promo_text %} · {{ obs.promo_text }}{% endif %}{% if obs.confidence < 0.5 %} · unsure{% endif %}</div></div>
+    <div class="row-end"><span class="price">{{ obs.price|money(obs.currency) }}</span>{% if obs.unit_price is not none and obs.pack_quantity != 1 %}<span class="muted small">{{ obs.unit_price|per_unit(obs.unit, obs.currency) }}</span>{% endif %}</div>
+  </a>
+  {% endfor %}
 </div>
 </details>
+<p class="small muted"><a href="/items/{{ item.id }}/price_points.csv">Prices as CSV</a></p>
 {% endif %}
 {% endblock %}

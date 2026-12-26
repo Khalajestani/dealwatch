@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from conftest import FakeSearchClient
 from sqlalchemy import select
 
-from dealwatch.models import Item, Observation, Report, Retailer, Run, RunItem
+from dealwatch.models import Item, Observation, Retailer, Run, RunItem
 from dealwatch.services.runner import execute_run
 from dealwatch.services.search import GroupSearchResult, ItemResult, Offer
 from dealwatch.settings import save_settings
@@ -16,20 +16,18 @@ def test_full_check_with_fake_client(session_factory):
     run_id = execute_run(session_factory, FakeSearchClient(seed=1), trigger="schedule", now=NOW)
     with session_factory() as s:
         run = s.get(Run, run_id)
-        assert run.status == "success" and run.items_checked == 8 and run.groups_completed == 4 and run.web_lookups == 8
+        assert run.status == "success" and run.items_checked == 8 and run.groups_completed == 2 and run.web_lookups == 8
         assert s.scalar(select(Observation).where(Observation.run_id == run_id)) is not None
-        report = s.scalar(select(Report).where(Report.run_id == run_id))
-        assert "Deals worth a look" in report.markdown and "<h2>" in report.html and "8 web lookups" in report.markdown
         assert all(i.last_checked_at == NOW for i in s.scalars(select(Item)))
         assert len(list(s.scalars(select(RunItem).where(RunItem.run_id == run_id)))) == 8
         # first check: no baseline yet
         assert all(o.baseline_price is None for o in s.scalars(select(Observation).where(Observation.run_id == run_id)))
 
-    # nothing is due right after a check
-    second = execute_run(session_factory, FakeSearchClient(seed=1), now=NOW + timedelta(hours=1))
+    # nothing is due right after a check: Claude is not asked and nothing is written
+    client = FakeSearchClient(seed=1)
+    assert execute_run(session_factory, client, now=NOW + timedelta(hours=1)) is None and client.calls == 0
     with session_factory() as s:
-        run2 = s.get(Run, second)
-        assert run2.status == "success" and run2.items_planned == 0 and run2.groups_planned == 0
+        assert len(s.scalars(select(Run)).all()) == 1
 
     # a week later: due again, and now baselines exist
     third = execute_run(session_factory, FakeSearchClient(seed=2), now=NOW + timedelta(days=7))
@@ -43,7 +41,7 @@ def test_each_check_logs_its_start_and_end_in_local_time(session_factory, caplog
     caplog.set_level(logging.INFO, logger="dealwatch.services.runner")
     run_id = execute_run(session_factory, FakeSearchClient(seed=1), trigger="schedule", now=NOW)
     messages = [r.getMessage() for r in caplog.records]
-    assert f"run {run_id} started Mon 14/09/2026 09:00 (schedule): 4 batches, 8 items" in messages
+    assert f"run {run_id} started Mon 14/09/2026 09:00 (schedule): 2 batches, 8 items" in messages
     assert any(m.startswith(f"run {run_id} finished ") and ": success in " in m for m in messages)
 
 
@@ -51,11 +49,10 @@ def test_failed_batch_marks_partial_and_keeps_items_due(session_factory):
     run_id = execute_run(session_factory, FakeSearchClient(fail_group=1), now=NOW)
     with session_factory() as s:
         run = s.get(Run, run_id)
-        assert run.status == "partial" and run.groups_failed == 1 and run.groups_completed == 3
+        assert run.status == "partial" and run.groups_failed == 1 and run.groups_completed == 1
         errored = list(s.scalars(select(RunItem).where(RunItem.run_id == run_id, RunItem.status == "error")))
-        assert len(errored) == 4  # the household batch
+        assert len(errored) == 6  # the first batch
         assert all(s.get(Item, ri.item_id).last_checked_at is None for ri in errored)
-        assert "Errors" in s.scalar(select(Report).where(Report.run_id == run_id)).markdown
 
 
 def test_a_reached_plan_limit_or_failed_sign_in_stops_the_rest_of_the_check(session_factory):
@@ -64,7 +61,7 @@ def test_a_reached_plan_limit_or_failed_sign_in_stops_the_rest_of_the_check(sess
     with session_factory() as s:
         run = s.get(Run, run_id)
         assert client.calls == 1, "nothing more is sent once the plan's limit is reached"
-        assert run.status == "failed" and run.groups_failed == 4 and run.error == "simulated batch failure"
+        assert run.status == "failed" and run.groups_failed == 2 and run.error == "simulated batch failure"
         assert all(i.last_checked_at is None for i in s.scalars(select(Item))), "everything stays due"
 
 

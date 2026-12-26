@@ -32,7 +32,7 @@ then pulls when it wakes. Run `make pi-backups` by hand before anything risky.
 A restore first checks the archive: it must hold a whole SQLite database and nothing that unpacks outside its
 folder. A refused archive changes nothing. Then it keeps what was there as a new archive in `backups/` (the name is
 printed), swaps the database and uploads/ with the app stopped, and starts the app again. An older backup is fine:
-the app adds the columns an older database lacks when it starts.
+the app brings an older database up to date when it starts (`migrate.py`).
 
 ## Rules for an agent
 
@@ -64,4 +64,4 @@ data is, put back the newest archive from before the release.
 secrets, `make pi-ship`, then `make pi-restore a=<newest archive in backups/pi>`.
 
 **A change needs the old data in a new shape.** That is a migration, not a restore: write it in the code
-(`db.init_db` adds nullable columns; anything more needs a real migration step), try it on a copy (`make restore a=<archive>`, then `make dev`), then release it.
+(`db.init_db` adds nullable columns; anything more is a step in `migrate.STEPS`), try it on a copy (`make restore a=<archive>`, then `make dev`), then release it.

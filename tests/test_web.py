@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import select
 
-from dealwatch.models import ChatMessage, Item, Retailer, Run
+from dealwatch.models import ChatMessage, Deal, Item, Retailer, Run, utcnow
 from dealwatch.settings import get_settings
 from dealwatch.web.app import create_app
 
@@ -44,8 +44,7 @@ def test_pages_render(client):
         "/items/new?mode=manual",
         "/ask",
         "/retailers",
-        "/runs",
-        "/tracker",
+        "/history",
         "/settings",
         "/items/1",
         "/items/1/edit",
@@ -318,53 +317,85 @@ def test_settings_validation(client, session_factory):
     )
     r = client.post(
         "/settings",
-        data={"group_size": "4", "schedule_time": "4:15", "search_model": "opus", "min_discount_pct": "12,5"},
+        data={"group_size": "4", "schedule_time": "4:15", "search_model": "opus", "discount_need_pct": "12,5"},
         follow_redirects=False,
     )
     assert "msg=" in r.headers["location"]
     with session_factory() as s:
         st = get_settings(s)
         assert st.group_size == 4 and st.schedule_time == "04:15" and st.search_model == "opus"
-        assert st.min_discount_pct == 12.5  # a comma is a decimal point
+        assert st.discount_need_pct == 12.5  # a comma is a decimal point
         assert st.schedule_enabled is False  # unchecked checkbox
 
 
-def test_background_check_report_tracker_and_exports(client, session_factory):
-    empty = client.get("/tracker")
-    assert empty.status_code == 200 and "No price history yet" in empty.text
+def test_a_check_fills_the_pages_and_the_exports(client, session_factory):
+    assert "No price check yet" in client.get("/").text and "Deals land here" in client.get("/history").text
     assert client.get("/export/nope.csv").status_code == 404
 
-    r = client.post("/runs/start", data={"force": "1"}, follow_redirects=False)
+    r = client.post("/runs/start", follow_redirects=False)
     assert r.status_code == 303 and "msg=" in r.headers["location"]
     run = wait_for_check(client, session_factory)
     assert run.status == "success" and run.trigger == "manual"
-    detail = client.get(f"/runs/{run.id}")
-    assert (
-        detail.status_code == 200
-        and "All offers seen" in detail.text
-        and "What Claude searched and read" in detail.text
-    )
     home = client.get("/").text
-    assert "Checked today" in home and "no problems" in home and f'href="/runs/{run.id}"' in home
-    assert ('class="deal-card"' in home) == bool(run.deal_count), "the deals this check found, marked new"
-    assert home.count('class="row linked"') >= 3 and "Watching" in home
-    with session_factory() as s:
-        due_now = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
-        due_now.last_checked_at = None
-        s.commit()
-    assert "Check 1 due" in client.get("/").text and "next check" in client.get("/items?status=due").text
-    assert client.get(f"/runs/{run.id}/report.md").text.startswith("# Dealwatch report")
+    assert "Checked today" in home and home.count('class="deal-card"') == run.deal_count
+    history = client.get("/history").text
+    assert "8 of 8 items" in history and "search: Page Kitchen towels aanbieding" in history
 
-    csv_text = client.get("/export/price_points.csv").text
-    header, first = csv_text.splitlines()[:2]
+    header, first = client.get("/export/price_points.csv").text.splitlines()[:2]
     assert header.startswith("id,item_id,run_id,observed_at") and "min_unit_price" in header
     item_id = int(first.split(",")[1])
-    page = client.get(f"/items/{item_id}")
-    assert page.status_code == 200 and "viz-line-chart" in page.text and "Price points (one per check)" in page.text
+    page = client.get(f"/items/{item_id}").text
+    assert "viz-line-chart" in page and "Offers seen" in page
     assert client.get(f"/items/{item_id}/price_points.csv").headers["content-type"].startswith("text/csv")
-    tracker = client.get("/tracker")
-    assert tracker.status_code == 200 and "items with price history" in tracker.text and "viz-spark" not in tracker.text
     assert "unit_price" in client.get("/export/observations.csv").text.splitlines()[0]
+    assert client.get("/export/deals.csv").text.startswith("id,item_id,status")
+
+    # nothing is due any more, so Check now checks everything
+    client.post("/runs/start")
+    assert wait_for_check(client, session_factory).items_checked == 8
+
+
+def test_not_now_from_home_with_undo(client, session_factory):
+    with session_factory() as s:
+        towels = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        deal = Deal(
+            item_id=towels.id,
+            retailer_domain="ah.nl",
+            title="Page",
+            url="https://www.ah.nl/1",
+            price=4.99,
+            pack_quantity=8,
+            unit="roll",
+            unit_price=0.62,
+            discount_pct=28,
+            reason="28% under its usual €0.86/roll (5 checks)",
+            valid_until=utcnow().date(),
+        )
+        s.add(deal)
+        s.commit()
+    home = client.get("/").text
+    assert 'class="deal-card"' in home and "28% under its usual" in home and "check the price at the shop" in home
+    assert '<span class="n">1</span></a><a href="/items?status=due"' in client.get("/items").text
+
+    r = client.post(f"/deals/{deal.id}", data={"action": "dismiss", "next": "/"})
+    assert 'class="deal-card"' not in r.text and "Bring back" in r.text and "Set aside." in r.text
+    assert f'action="/deals/{deal.id}"><input type="hidden" name="action" value="restore">' in r.text, "Undo at hand"
+    assert (
+        "err="
+        in client.post(f"/deals/{deal.id}", data={"action": "dismiss"}, follow_redirects=False).headers["location"]
+    )
+    assert 'class="deal-card"' in client.post(f"/deals/{deal.id}", data={"action": "restore"}).text
+
+    r = client.post(f"/items/{towels.id}/action", data={"action": "bought", "next": "/"})
+    assert 'class="deal-card"' not in r.text and 'value="undo_bought"' in r.text
+    assert ">bought</span>" in client.get("/history").text
+    assert (
+        'class="deal-card"'
+        in client.post(f"/items/{towels.id}/action", data={"action": "undo_bought", "next": "/"}).text
+    )
+    assert client.post("/deals/999", data={"action": "dismiss"}).status_code == 404
+    assert client.post(f"/deals/{deal.id}", data={"action": "explode"}).status_code == 400
+    assert "Undo" not in client.get("/?msg=x&undo=/items/1/action:delete").text, "only the app's own undo actions"
 
 
 def test_a_check_cut_off_by_a_restart_is_marked_failed(session_factory, env):

@@ -112,6 +112,15 @@ class WebPolicy:
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", **out}}
 
 
+def tokens_used(message: ResultMessage) -> int:
+    """What a run took from the plan: everything read and written by every model it used, without cache re-reads."""
+    if message.model_usage:
+        counted = ("inputTokens", "cacheCreationInputTokens", "outputTokens")
+        return sum(int(usage.get(name) or 0) for usage in message.model_usage.values() for name in counted)
+    usage = message.usage or {}
+    return sum(int(usage.get(n) or 0) for n in ("input_tokens", "cache_creation_input_tokens", "output_tokens"))
+
+
 def plan_only_env(token: str) -> dict[str, str]:
     """Environment for Claude Code that can only ever use the Claude plan.
 
@@ -173,11 +182,13 @@ class Claude:
         timeout: float = 180,
         max_turns: int = 10,
         on_tool_error: Callable[[], None] | None = None,
+        on_usage: Callable[[int], None] | None = None,
     ) -> str:
         """One run of Claude Code, start to finish; returns its final text. `photo` is a JPEG sent with the words.
+        `on_usage` gets the tokens it took, also when it was cut short.
         Raises Unavailable (CannotRun for the plan's limit or a failed sign-in) with the reason in words."""
         prompt = _with_photo(text, photo) if photo else text
-        run = self._run(prompt, system, tools or [], model, effort, web, max_turns, on_tool_error)
+        run = self._run(prompt, system, tools or [], model, effort, web, max_turns, on_tool_error, on_usage)
         try:
             return asyncio.run(asyncio.wait_for(run, timeout))
         except Unavailable:
@@ -198,6 +209,7 @@ class Claude:
         web: WebPolicy | None,
         max_turns: int,
         on_tool_error: Callable[[], None] | None,
+        on_usage: Callable[[int], None] | None,
     ) -> str:
         CLAUDE_HOME.mkdir(parents=True, exist_ok=True)
         builtin = WEB_TOOLS if web else []
@@ -233,6 +245,8 @@ class Claude:
                         if message.error == "authentication_failed":
                             raise CannotRun(NOT_SIGNED_IN)
                     elif isinstance(message, ResultMessage):
+                        if on_usage:
+                            on_usage(tokens_used(message))
                         if message.subtype == "error_max_turns":
                             raise Unavailable(TOO_MANY_STEPS)
                         if message.is_error:

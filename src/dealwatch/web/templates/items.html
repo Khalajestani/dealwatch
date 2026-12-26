@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% from "_macros.html" import tile, next_check, bought_button with context %}
-{% block title %}Items · Dealwatch{% endblock %}
+{% block title %}List · Dealwatch{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Items <span class="count">{{ total }}</span></h1>
+  <h1>List <span class="count">{{ total }}</span></h1>
   <a class="btn primary small hide-mobile" href="/items/new">{{ icon('plus', 'sm') }} Add item</a>
 </div>
 
@@ -28,8 +28,9 @@
       <a class="row-title row-link" href="/items/{{ item.id }}">{{ item.display_name }}</a>
       <div class="row-sub">{% if b %}{{ b.retailer_domain }} · {% endif %}{% if item.last_checked_at %}checked {{ item.last_checked_at|friendly(tz, now, false) }}{% else %}not checked yet{% endif %}</div>
     </div>
+    {% if item.id in sparks %}<div class="hide-mobile">{{ sparks[item.id]|safe }}</div>{% endif %}
     <div class="row-end">
-      {% if b %}<span class="price">{% if b.is_deal %}<span class="flame" title="A deal">{{ icon('flame', 'sm') }}</span> {% endif %}{{ b.price|money(b.currency) }}</span>{% else %}<span class="faint small">no price yet</span>{% endif %}
+      {% if b %}<span class="price">{% if item.id in on_offer %}<span class="flame" title="A deal">{{ icon('flame', 'sm') }}</span> {% endif %}{{ b.comparable_price|per_unit(b.unit if b.unit_price is not none else none, b.currency) }}</span>{% else %}<span class="faint small">no price yet</span>{% endif %}
       {{ next_check(item, item.id in due_ids, due_ats.get(item.id), now) }}
     </div>
     {{ bought_button(item, here) }}

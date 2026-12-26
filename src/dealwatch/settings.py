@@ -58,7 +58,10 @@ class Settings:
     max_groups_per_run: int = 10
     max_searches_per_group: int = 10
     # deal logic
-    min_discount_pct: float = 10.0
+    discount_need_pct: float = 10.0
+    discount_stock_up_pct: float = 20.0
+    discount_wishlist_pct: float = 30.0
+    return_drop_pct: float = 5.0
     baseline_window_days: int = 90
     interval_need_days: int = 3
     interval_stock_up_days: int = 7
@@ -79,6 +82,13 @@ class Settings:
             "stock_up": self.interval_stock_up_days,
             "wishlist": self.interval_wishlist_days,
         }.get(priority, self.interval_stock_up_days)
+
+    def discount_for(self, priority: str) -> float:
+        return {
+            "need": self.discount_need_pct,
+            "stock_up": self.discount_stock_up_pct,
+            "wishlist": self.discount_wishlist_pct,
+        }.get(priority, self.discount_stock_up_pct)
 
 
 SPECS: list[SettingSpec] = [
@@ -134,13 +144,40 @@ SPECS: list[SettingSpec] = [
         max=30,
     ),
     SettingSpec(
-        "min_discount_pct",
-        "Deal threshold (%)",
-        "Minimum discount versus your price history (or the shown regular price) before something is called a deal.",
+        "discount_need_pct",
+        "Deal from: need (%)",
+        "How far below its usual price a need item has to be before you hear about it.",
         "Deal logic",
         "float",
         min=0,
         max=90,
+    ),
+    SettingSpec(
+        "discount_stock_up_pct",
+        "Deal from: stock up (%)",
+        "The same for stock up items: a real deal.",
+        "Deal logic",
+        "float",
+        min=0,
+        max=90,
+    ),
+    SettingSpec(
+        "discount_wishlist_pct",
+        "Deal from: wishlist (%)",
+        "The same for wishlist items: only a great deal.",
+        "Deal logic",
+        "float",
+        min=0,
+        max=90,
+    ),
+    SettingSpec(
+        "return_drop_pct",
+        "Show again when cheaper by (%)",
+        "A deal you set aside with Not now comes back when its price drops this much further, or when a new offer starts after it ended.",
+        "Deal logic",
+        "float",
+        min=1,
+        max=50,
     ),
     SettingSpec(
         "baseline_window_days",

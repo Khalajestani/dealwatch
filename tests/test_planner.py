@@ -2,9 +2,9 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from dealwatch.formatting import friendly_time, pack, per_unit
 from dealwatch.models import Item, Retailer
 from dealwatch.services.planner import DUE_SLACK, build_plan, due_at, is_due
-from dealwatch.services.report import friendly_time
 from dealwatch.settings import Settings
 
 NOW = datetime(2026, 9, 14, 7, 0)
@@ -47,36 +47,61 @@ def test_friendly_times_in_the_local_zone():
     assert friendly_time(None, tz) == "-"
 
 
-def test_groups_by_category_with_category_aware_domains(session_factory):
+def test_prices_per_unit_read_naturally():
+    assert per_unit(0.0111, "ml") == "€1.11/100 ml" and per_unit(3.19, "piece") == "€3.19 each"
+    assert per_unit(0.624, "roll") == "€0.62/roll" and per_unit(4.5, None) == "€4.50" and per_unit(None, "ml") == "-"
+    assert pack(24, "roll") == "24 rolls" and pack(40, "wash") == "40 washes" and pack(2400, "ml") == "2400 ml"
+    assert pack(1, "piece") == "1 piece" and pack(2, None) == "2"
+
+
+def test_small_categories_share_a_batch_with_their_own_shops(session_factory):
     with session_factory() as s:
         plan = build_plan(s, Settings(), now=NOW)
-    assert [g.category for g in plan.groups] == [
-        "household",
-        "personal_care",
-        "groceries",
-        "tools_diy",
-    ]  # wishlist last
-    household = plan.groups[0]
-    assert len(household.items) == 4 and household.max_uses == 9
-    assert "kruidvat.nl" in household.allowed_domains and "mediamarkt.nl" not in household.allowed_domains
-    tools = plan.groups[3]
-    assert "gamma.nl" in tools.allowed_domains and "ah.nl" not in tools.allowed_domains
-    assert tools.max_uses == 3 and tools.blocked_domains == []
+    assert [[i.category for i in g.items] for g in plan.groups] == [
+        ["household"] * 4 + ["personal_care"] * 2,
+        ["groceries", "tools_diy"],
+    ]
+    first, second = plan.groups
+    assert "kruidvat.nl" in first.allowed_domains and "mediamarkt.nl" not in first.allowed_domains
+    assert "gamma.nl" in second.shops["tools_diy"] and "gamma.nl" not in second.shops["groceries"]
+    assert set(second.allowed_domains) == {*second.shops["tools_diy"], *second.shops["groceries"]}
+    assert first.max_uses == 10 and second.max_uses == 5 and second.blocked_domains == []
     assert plan.items_planned == 8 and not plan.deferred and not plan.not_due
+
+
+def test_nearly_due_items_ride_along_only_in_a_batch_that_runs_anyway(session_factory):
+    with session_factory() as s:
+        towels, paper, tablets, *rest = s.scalars(select(Item).order_by(Item.id))
+        for item in (paper, tablets, *rest):
+            item.last_checked_at = NOW - timedelta(days=1)
+        towels.last_checked_at = NOW - timedelta(days=5)  # weekly: due in a day and a half
+        s.commit()
+        assert not build_plan(s, Settings(), now=NOW).groups, "nothing is due, so nothing runs"
+
+        paper.last_checked_at = NOW - timedelta(days=7)
+        s.commit()
+        plan = build_plan(s, Settings(), now=NOW)
+        assert [i.id for g in plan.groups for i in g.items] == [paper.id, towels.id]
+        assert tablets.display_name in plan.not_due and towels.display_name not in plan.not_due
+        assert build_plan(s, Settings(group_size=1), now=NOW).items_planned == 1, "never an extra batch for it"
+
+        towels.snooze_until = NOW + timedelta(days=1)
+        s.commit()
+        assert build_plan(s, Settings(), now=NOW).items_planned == 1, "just bought: left alone"
 
 
 def test_batch_cap_defers_least_urgent(session_factory):
     with session_factory() as s:
-        plan = build_plan(s, Settings(max_groups_per_run=2), now=NOW)
-    assert len(plan.groups) == 2 and len(plan.deferred) == 2
-    assert {g.category for g in plan.groups} == {"household", "personal_care"}
+        plan = build_plan(s, Settings(max_groups_per_run=1), now=NOW)
+    assert len(plan.groups) == 1 and len(plan.deferred) == 2
+    assert {i.category for i in plan.groups[0].items} == {"household", "personal_care"}, "the wishlist waits"
     assert any("deferred" in w for w in plan.warnings)
 
 
 def test_group_size_chunks(session_factory):
     with session_factory() as s:
         plan = build_plan(s, Settings(group_size=3), now=NOW)
-    assert [len(g.items) for g in plan.groups][:2] == [3, 1]
+    assert [len(g.items) for g in plan.groups] == [3, 3, 2]
 
 
 def test_open_mode_uses_blocklist(session_factory):
@@ -87,7 +112,7 @@ def test_open_mode_uses_blocklist(session_factory):
         plan = build_plan(s, Settings(search_mode="open"), now=NOW)
     g = plan.groups[0]
     assert g.allowed_domains == [] and g.blocked_domains == ["kruidvat.nl"]
-    assert all(r["domain"] != "kruidvat.nl" for r in g.retailers)
+    assert all("kruidvat.nl" not in domains for domains in g.shops.values())
 
 
 def test_nothing_due_after_check(session_factory):

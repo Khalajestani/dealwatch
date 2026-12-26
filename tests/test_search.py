@@ -8,7 +8,7 @@ from conftest import FakeClaude
 
 from dealwatch.services.claude import CannotRun, Unavailable
 from dealwatch.services.planner import PlannedGroup, PlannedItem
-from dealwatch.services.search import SYSTEM_PROMPT, ClaudeSearchClient, Offer
+from dealwatch.services.search import SYSTEM_PROMPT, ClaudeSearchClient, GroupSearchResult, Offer
 from dealwatch.settings import Settings
 
 TODAY = date(2026, 9, 14)
@@ -29,6 +29,7 @@ def group() -> PlannedGroup:
             target_unit_price=0.7,
             baseline=0.86,
             baseline_basis="unit",
+            good_price=0.688,
         ),
         PlannedItem(
             id=2,
@@ -45,9 +46,8 @@ def group() -> PlannedGroup:
     ]
     return PlannedGroup(
         index=1,
-        category="household",
         items=items,
-        retailers=[{"name": "Kruidvat", "domain": "kruidvat.nl"}],
+        shops={"household": ["kruidvat.nl", "ah.nl"]},
         allowed_domains=["kruidvat.nl", "ah.nl"],
         blocked_domains=[],
         max_uses=5,
@@ -78,7 +78,14 @@ def test_the_batch_runs_with_its_shops_budget_and_one_tool():
     assert call["web"].allowed == ["kruidvat.nl", "ah.nl"] and call["web"].budget == 5
     assert [t.name for t in call["tools"]] == ["record_item"] and call["max_turns"] == 5 + 4 + 4
     body = json.loads(call["text"].split("\n\n", 1)[1])
-    assert body["web_lookup_budget"] == 5 and body["items"][0]["target_unit_price"] == 0.7
+    assert (
+        body["web_lookup_budget"] == 5
+        and body["week"] == 38
+        and body["shops"] == {"household": ["kruidvat.nl", "ah.nl"]}
+    )
+    first, second = body["items"]
+    assert (first["usual_price"], first["good_price"], first["prices_are_per"]) == (0.86, 0.688, "unit")
+    assert first["target_unit_price"] == 0.7 and "usual_price" not in second
     assert "offers" in json.dumps(call["tools"][0].input_schema)
 
 
@@ -116,6 +123,12 @@ def test_a_batch_cut_short_keeps_what_it_recorded():
 
     result = ClaudeSearchClient(FakeClaude(CannotRun("limit"))).search_group(group(), Settings(), TODAY)
     assert result.stop and result.results == []
+
+
+def test_a_page_counts_as_read_only_when_the_app_saw_it_opened():
+    result = GroupSearchResult(1, "x", lookups=["search: page", "page: https://www.ah.nl/producten/1?utm=x"])
+    assert result.opened("https://ah.nl/producten/1/") and not result.opened("https://www.ah.nl/producten/2")
+    assert not GroupSearchResult(1, "x", lookups=["search: https://ah.nl/1"]).opened("https://ah.nl/1")
 
 
 def test_offer_fields_are_cleaned():

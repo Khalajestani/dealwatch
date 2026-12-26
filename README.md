@@ -2,8 +2,8 @@
 
 A small private web app that keeps your household shopping list and wish list and, every day, has Claude check the
 items that are due at the Dutch shops you allow. It remembers every price it sees, works out what "normal" is per
-item, and reports only the offers that are genuinely below normal, below your target, or a real promotion, with
-links, evidence and a confidence score.
+item, and shows only the offers that are genuinely below it or under your target. Not interested today? Not now puts a
+deal away until it gets cheaper or a new offer starts.
 
 You decide what to buy. Dealwatch never orders anything.
 
@@ -13,44 +13,48 @@ app on the iPhone. Claude runs on your Claude plan: no API key, nothing billed p
 ## Honest assessment
 
 - **It is a research assistant, not a price-comparison engine.** Search results can be stale or ambiguous (pack
-  sizes, marketplace sellers, "vanaf" prices). Every price carries the source link, a short quote and a confidence
-  score; treat the report as a shortlist.
-- **The value builds over time.** At first there is no history, so only shop-declared promotions and target prices
-  count. After a few checks the per-item baseline (median of the best price per check) makes "is this actually
-  cheap?" reliable. Give it 4 to 6 weeks.
+  sizes, marketplace sellers, "vanaf" prices). Every price carries its link, a short quote and a confidence score, and a
+  deal that Claude only saw in a search result says so.
+- **The value builds over time.** Until an item has 3 checks behind it only a target price or a big discount counts.
+  After that its usual price (the median of the best price per check) decides, and the shop's "van" price no longer does.
+  Give it 4 to 6 weeks.
 - **Where it pays off:** stocking up on consumables in 1+1 and 2e-halve-prijs weeks (per-unit prices make bulk packs
   comparable), and waiting for a target price on wish-list items. Where it does not: items whose price barely moves.
-- **It uses your plan's allowance.** A batch of 6 items is one Claude run of one to three minutes with a handful of
-  searches. The daily check only takes the items that are due, so a typical day is one or two batches. If the plan's
-  limit is reached, the check stops and the rest waits for the next day.
+- **It uses your plan's allowance.** A batch of up to 6 items is one Claude run of one to three minutes with a handful of
+  searches. Items due around the same day are checked together, and on a day with nothing due Claude is not started
+  at all. History shows what each check used. If the plan's limit is reached, the check stops and the rest waits.
 - **Supermarket offers are structured data**: reading them directly is the top item on the [roadmap](docs/roadmap.md).
 
 ## How it works
 
-1. **Plan**: the active items that are due (need every 3 days, stock up weekly, wishlist every 2 weeks) are ordered
-   by urgency, grouped by category and split into batches of about 6, each with the enabled shops for that category.
-2. **Search**: one Claude run per batch. The app holds every search and page read to those shops and to a budget
-   of lookups; Claude records each item's offers (price, pack, promotion, validity, URL, evidence, confidence).
-3. **Store and assess**: offers from other sites are dropped, per-unit prices computed, and each offer compared with
-   the item's baseline, the shop's regular price and your targets. A deal needs at least the threshold discount
-   (default 10%) or a target hit; low-confidence offers are never called deals.
-4. **Track**: one price point per item per check, the series behind the Tracker, the charts and the exports.
-5. **Report**: deals first, a price tracker section (cheaper or dearer than last time, new lows), then checked
-   without a deal, not found and errors. Home shows the current deals and the price drops.
+1. **Plan**: the items that are due (need every 3 days, stock up weekly, wishlist every 2 weeks) are ordered by urgency
+   and split into batches of about 6 by category; small categories share a batch, and an item due within 2 days rides
+   along when there is room. Nothing due, nothing runs.
+2. **Search**: one Claude run per batch. The app holds every search and page read to the enabled shops and to a budget
+   of lookups; Claude records each item's best offers (price, pack, promotion, validity, URL, evidence, confidence).
+3. **Judge**: offers from other sites are dropped, prices per unit computed, and each offer compared with what the item
+   usually costs. It is a deal from 10% under that for a need, 20% for stock up and 30% for a wishlist item (Settings),
+   or at your target price. Unsure offers are never called deals.
+4. **Settle**: each item has at most one live deal. It opens, refreshes, stays put away after Not now, or ends.
+5. **Remember**: one price point per item per check, and one row per deal with what you did with it.
 
 Details: [architecture](docs/architecture.md) · [decisions](docs/decisions.md) ·
 [requirements](docs/requirements.md) · [on the Pi](docs/raspberry-pi.md) · [Claude](docs/assistant.md) · [recovery](docs/recovery.md)
 
 ## Using it
 
-On a phone the tab bar at the bottom has Home, Items, Add, Ask and More (Tracker, Checks, Shops, Settings); on a
-wider screen the same pages are along the top.
+On a phone the tab bar at the bottom has Deals, List, Add, History and More (Ask, Shops, Settings); on a wider screen
+the same pages are along the top.
 
-**Home**: one quiet line says when the last check ran and whether it went well (it turns red only when it failed),
-with Check now beside it. Under it the alerts: **Deals** (each item's deal from its latest check, the ones the last
-check found marked new, ended promotions left out) and **Price drops** (items the last check found at a new low or
-clearly cheaper than the check before). **Watching** lists what is being checked, the next to be checked first, with
-the last price, the shop and when each item is up again.
+**Deals** is the page to open now and then. One quiet line says when prices were checked and when they are next. Under
+it is a card per deal: the price, how far under its usual price, until when, and three choices:
+
+- **Open** goes to the offer at the shop.
+- **Not now** puts it away. It comes back when the price drops another 5% (Settings), with the price you passed at, or
+  when a new offer starts after this one ended. Undo is in the message that follows, Bring back under Not now.
+- **Bought** (the tick) skips a refill for 60 days, or moves a one-off to Purchased.
+
+No cards means nothing is worth buying right now.
 
 **Add item**: "Say it or snap it": type or tap the mic and say what to watch ("Page toilet paper 24 rolls, buy
 under 30 cents a roll"), add a photo of the pack, or paste a product link. Claude fills in a review card: name,
@@ -64,36 +68,39 @@ usual?", "I bought toilet paper today", "Watch Dreft dishwasher tablets, I need 
 history, add, change, and mark items bought (a refill), already bought (a one-off), paused, resumed or due for the
 next check. It cannot delete.
 
-**Items**: search, a category and status chips with counts (deals, next check, waiting, no price yet, snoozed, paused).
-Each item page has its price tracker, chart, per-shop breakdown and every offer seen. Actions: Bought it (a refill:
-skipped for 60 days), Already bought (a one-off: moved to Purchased for good), Check next time, Pause, Edit; Delete is
-on the Edit page. The lists on Home and Items have a one-click tick per item: Bought it for household, personal care,
-groceries, health and pets & baby items, Already bought for the rest. **Purchased**, folded away under the list, keeps
-what was bought for good with the date and its history; Undo puts an item back. Bought items are not checked and
-leave the deals, price drops, the Tracker and new reports.
+**List**: search, a category and status chips with counts (deals, next check, waiting, no price yet, snoozed, paused), with
+each item's latest price per unit and a small line of how it moved. An item page has its price now, usual and lowest,
+the chart, its deals so far, the prices by shop and every offer seen. Actions: Bought it (a refill: skipped for 60
+days), Already bought (a one-off: moved to Purchased for good), Check next time, Pause, Edit; Delete is on the Edit
+page. The tick on the list is Bought it for household, personal care, groceries, health and pets & baby items, Already
+bought for the rest. **Purchased**, folded away under the list, keeps what was bought for good with the date and its
+history; Undo puts an item back.
+
+**History**: every past deal with its price, how good it was and what became of it (bought, not now, ended). Under it,
+folded away, the last checks: what each found, searched and used. The CSV links for a spreadsheet are at the bottom.
 
 **Shops**: each shop is enabled (searched), disabled (temporarily off) or blocked (never used; offers from it
 are dropped). Category tags limit a shop to the batches where it makes sense. Settings, Search mode switches between
 enabled shops only (default) and the open web minus blocked shops.
 
-**Checks**: the daily check at 02:30, or Check prices now. Each check shows the report, every offer, what Claude
-searched and read, dropped offers and errors.
+**Checks** run daily at 02:30. Check now on the Deals page takes what is due, or everything when nothing is.
 
-**Settings**: model and effort, search mode, batch size and caps, deal threshold, baseline window, check intervals,
-locale, schedule. Everything has inline help.
+**Settings**: model and effort, search mode, batch size and caps, from how much off you hear about a deal, baseline
+window, check intervals, locale, schedule. Everything has inline help.
 
 ## Your data
 
 Everything is in one SQLite file, `data/dealwatch.db`, backed up every night with the item photos (newest 30 kept, `make pi-backups`
-copies them to the Mac, `make pi-restore` puts one back; [docs/recovery.md](docs/recovery.md) when data is lost or wrong). CSV exports are linked on the Tracker page: `/export/price_points.csv`, `observations`,
-`items`, `runs`, and `/items/{id}/price_points.csv`.
+copies them to the Mac, `make pi-restore` puts one back; [docs/recovery.md](docs/recovery.md) when data is lost or wrong). CSV exports: `/export/deals.csv`,
+`price_points`, `observations`, `items`, `runs`, and `/items/{id}/price_points.csv`.
 
 | Table | One row per | Notes |
 |---|---|---|
-| `observations` | offer seen | price, regular price, pack, unit, unit price, promotion, confidence, evidence, URL, the deal assessment |
+| `deals` | deal | price, pack, usual price, percent under it, promotion, validity, first and last seen, what you did and when |
+| `observations` | offer seen | price, regular price, pack, unit, unit price, promotion, confidence, evidence, URL, whether its page was opened, the assessment |
 | `price_points` | item and check | min, average, median and max per pack and per unit, the best offer, promotion and deal counts |
 | `run_items` | item and check | found, not found or error, with Claude's note |
-| `runs` | price check | status, batches, web lookups, plan and log as JSON |
+| `runs` | price check with something to do | status, batches, web lookups, tokens, plan and log as JSON |
 
 ## On the Mac
 
@@ -115,8 +122,10 @@ Deploying and day-to-day running on the Pi: [docs/raspberry-pi.md](docs/raspberr
 src/dealwatch/
   config.py         process settings from DEALWATCH_* environment variables
   settings.py       settings edited in the app (database), validation, settings-page specs
-  models.py         Item, Retailer, Run, RunItem, Observation, PricePoint, Report, Setting, ChatMessage
+  models.py         Item, Retailer, Run, RunItem, Observation, Deal, PricePoint, Setting, ChatMessage
   db.py             engine, session, additive columns at start
+  migrate.py        migration steps, each run once
+  formatting.py     how prices, packs, dates and times read
   items.py          the one write path for items (forms and Ask)
   queries.py        reads shared by the pages and Ask
   security.py       login, same-origin check, security headers
@@ -127,10 +136,10 @@ src/dealwatch/
     tool.py         typed functions as tools
     planner.py      due logic, batches, budgets
     search.py       one Claude run per batch, the record_item tool, the instructions
-    runner.py       a price check from plan to report
-    pricing.py      unit prices, baselines, deal assessment, price points
-    insights.py     per-item statistics, per-shop breakdown, overview
-    report.py       markdown report
+    runner.py       a price check from plan to deals
+    pricing.py      unit prices, usual price, what counts as a deal, price points
+    deals.py        the life of a deal: open, not now, back, bought, ended
+    insights.py     per-item statistics, per-shop breakdown
     extract.py      smart entry: words, photo or link to a draft item
     ask.py, ask.md  the Ask page's turn, snapshot and tools
     similar.py      duplicate detection

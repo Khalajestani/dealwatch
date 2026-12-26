@@ -1,4 +1,4 @@
-"""Engine/session helpers and a tiny additive migration (new nullable columns get ALTER TABLE'd in)."""
+"""Engine and session helpers. At start, new columns are added; what adding cannot do is a step in `migrate.py`."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from .migrate import migrate
 from .models import Base
 
 
@@ -36,9 +37,12 @@ def make_session_factory(engine: Engine) -> sessionmaker[Session]:
 
 
 def init_db(engine: Engine) -> None:
-    """Create tables and add any columns that exist in the models but not yet in the DB."""
+    """Create tables, add any columns that exist in the models but not yet in the DB, and run the migration steps
+    the database has not had."""
+    is_new = not inspect(engine).get_table_names()
     Base.metadata.create_all(engine)
     _add_missing_columns(engine)
+    migrate(engine, make_session_factory(engine), is_new=is_new)
 
 
 def _add_missing_columns(engine: Engine) -> None:

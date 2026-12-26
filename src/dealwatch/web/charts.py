@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from html import escape
 
+from ..formatting import money
+
 
 @dataclass
 class Series:
@@ -36,10 +38,6 @@ def nice_ticks(lo: float, hi: float, count: int = 4) -> list[float]:
             break
         value += step
     return ticks
-
-
-def _fmt_money(value: float) -> str:
-    return f"€{value:.4f}" if 0 < abs(value) < 0.1 else f"€{value:,.2f}"
 
 
 def _fmt_date(value: datetime) -> str:
@@ -82,9 +80,7 @@ def line_chart(
     for tick in ticks:
         y = sy(tick)
         parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{left + plot_w}" y2="{y:.1f}" class="viz-grid"/>')
-        parts.append(
-            f'<text x="{left - 8}" y="{y + 4:.1f}" class="viz-tick" text-anchor="end">{_fmt_money(tick)}</text>'
-        )
+        parts.append(f'<text x="{left - 8}" y="{y + 4:.1f}" class="viz-tick" text-anchor="end">{money(tick)}</text>')
     # x labels: first, last and up to 3 between (unique dates)
     unique_dates = sorted({p[0] for p in all_points})
     label_points = (
@@ -107,7 +103,7 @@ def line_chart(
         parts.append(f'<path d="{path}" class="viz-line viz-s{idx}"/>')
         for x, y in coords:
             parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" class="viz-dot viz-s{idx}"/>')
-        end_labels.append((coords[-1][0], coords[-1][1], _fmt_money(pts[-1][1]) + unit_suffix, idx))
+        end_labels.append((coords[-1][0], coords[-1][1], money(pts[-1][1]) + unit_suffix, idx))
     # sparse direct labels: the last value of each series, skipping a label that would collide with the first
     placed: list[float] = []
     for x, y, text, _idx in end_labels:
@@ -129,7 +125,7 @@ def line_chart(
             {
                 "name": s.name,
                 "cls": f"viz-s{i}",
-                "values": {dt.strftime("%a %d/%m/%Y"): _fmt_money(v) + unit_suffix for dt, v in s.points},
+                "values": {dt.strftime("%a %d/%m/%Y"): money(v) + unit_suffix for dt, v in s.points},
             }
             for i, s in enumerate(series, start=1)
         ],

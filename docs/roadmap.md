@@ -10,9 +10,11 @@ Ordered by expected value for the goal (buy household things and wish-list items
    runner before the batches for every active item; offers stored like Claude's, with a new `Observation.source`
    column. Match products to items by brand, name, hints and parsed pack size; keep the matched product id on the
    item so later checks go straight to it. A setting could then skip Claude for items a source already covered.
-2. **Verify top deals** by opening the product page of the top few deals in a second small run before reporting.
-3. **Import from TOOL·E**: its `/api/shopping-list` already uses Dealwatch's field names (low-stock and resupply
-   items as need, wishlist as wishlist). Needs `TOOLE_API_TOKEN` in both `.env` files and a daily import step.
+2. **TOOL·E, and other apps after it** (asked for in R5, not now): its `/api/shopping-list` already uses Dealwatch's
+   field names (low-stock and resupply items as need, wishlist as wishlist). Needs `TOOLE_API_TOKEN` in both `.env`
+   files and a daily import step.
+3. **Look back**: which deals were taken, what they saved, which shop and which weeks are best per item, from the
+   `deals` and `price_points` tables, once there are a few months of them.
 4. **Stock planner**: consumption rate and current stock give "you run out in about 3 weeks", so a deal today is
    worth more than one next month.
 5. **Sale periods**: denser checks for wish-list items around Black Friday, Singles Day, Prime Day and Sinterklaas.

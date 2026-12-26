@@ -1,8 +1,8 @@
 # Dealwatch: context for agents
 
 Personal deal watcher for one household (NL). Items on a shopping and wish list are checked daily, when due, by
-Claude (Claude Code on the owner's plan, web search held to allowed shops); every offer is stored and real deals are
-reported against each item's own price history. Runs on the Raspberry Pi beside ENDUR∆NCE and TOOL·E. Read
+Claude (Claude Code on the owner's plan, web search held to allowed shops); every offer is stored and only real deals,
+judged against each item's own price history, are shown. Not now puts one away until something changes. Runs on the Raspberry Pi beside ENDUR∆NCE and TOOL·E. Read
 `README.md`, then `docs/architecture.md`; `docs/decisions.md` says why, `docs/requirements.md` what was asked.
 
 ## Owner rules
@@ -31,12 +31,12 @@ reported against each item's own price history. Runs on the Raspberry Pi beside 
 - **Tools** are typed functions with an `Args:` docstring (`services/tool.py`). They return short strings, raise
   `ValueError` for the model to correct, and never delete.
 - **Items are written only through `items.py`** (forms and Ask). Reads shared by pages and Ask go in `queries.py`.
-- **All datetimes are naive UTC** in the DB; convert for display only (`report.local_time`, `localtime` filter).
+- **All datetimes are naive UTC** in the DB; convert for display only (`formatting.py`, the `localtime`, `localdate` and `friendly` filters).
 - **Settings**: a field with a default on `settings.Settings` and a `SettingSpec` in `SPECS`; the page and
   validation pick it up.
-- **Schema changes**: add the column to the model; `db.init_db()` adds missing nullable columns. Anything more needs
-  a real migration step.
-- **Model and web text is untrusted**: escape it in reports (`report.safe`, `report.link`); templates autoescape.
+- **Schema changes**: add the column to the model; `db.init_db()` adds missing nullable columns. Anything more is a
+  step at the end of `migrate.STEPS`, tried on a copy of a real backup first.
+- **Model and web text is untrusted**: templates autoescape; never mark it safe.
 - **No inline scripts or handlers** (the CSP allows scripts from the app only): use `data-confirm`, `data-busy`
   and `static/app.js`.
 - Keep docs in sync in the same change: README (user-facing), architecture (how), decisions (why), requirements
@@ -49,10 +49,12 @@ reported against each item's own price history. Runs on the Raspberry Pi beside 
 | Which items are checked and how they are batched | `services/planner.py` (`is_due`, `build_plan`) |
 | The Claude run for a batch, its instructions and `record_item` | `services/search.py` |
 | Plan-only run, web policy hook, errors as sentences | `services/claude.py` |
-| What counts as a deal | `services/pricing.py` (`assess_offer`, `baseline_for_item`) |
-| A check from plan to report, domain filter, stopping on the limit | `services/runner.py` |
+| What counts as a deal | `services/pricing.py` (`assess_offer`, `deal_bar`, `baseline_for_item`) |
+| Not now, back again, bought, ended | `services/deals.py` (`_settle`, `dismiss`, `restore`), D29 |
+| A check from plan to deals, domain filter, stopping on the limit | `services/runner.py` |
 | Smart entry | `services/extract.py`, `templates/item_new.html`, `item_review.html` |
-| Home: status line, deals, price drops, Watching | `dashboard` route, `queries.current_deals`, `insights.price_drops` |
+| Deals (home) and History | `home.html`, `history.html`, `queries.live_deals`, `queries.past_deals` |
+| How prices, packs, dates and times read | `formatting.py` |
 | The item form (add and edit) and the page parts | `_macros.html` (`item_form`, `tile`, `next_check`), `style.css` |
 | Ask | `services/ask.py`, `services/ask.md`, `templates/ask.html` |
 | Schedule (start time 02:30) and backups | `services/scheduler.py` (`check_trigger`), `backup.py` |

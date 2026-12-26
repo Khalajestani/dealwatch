@@ -2,7 +2,7 @@
 
 `create_app()` wires the database, the login, Claude and the scheduler. Run with
 `uvicorn dealwatch.web.app:create_app --factory`. Price checks run on a background thread so the UI stays
-responsive; the Runs page shows progress through the Run row, which is written at once.
+responsive; Home and History show progress through the Run row, which is written at once.
 """
 
 from __future__ import annotations
@@ -16,18 +16,19 @@ import threading
 import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from sqlalchemy import func, select, update
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 from starlette.datastructures import UploadFile
 
 from .. import __version__, security
@@ -35,6 +36,7 @@ from .. import items as item_store
 from ..config import Env
 from ..db import init_db, make_engine, make_session_factory
 from ..domains import is_valid_domain, normalize_domain
+from ..formatting import friendly_time, local_date, local_time, money, pack, per_unit, unit_scale
 from ..models import (
     CATEGORIES,
     CATEGORY_ICON,
@@ -43,22 +45,22 @@ from ..models import (
     PRIORITIES,
     RETAILER_STATUSES,
     UNITS,
+    Deal,
     Item,
     Observation,
     PricePoint,
-    Report,
     Retailer,
     Run,
     RunItem,
     utcnow,
 )
-from ..queries import current_deals, last_complete_run, latest_best_offers
+from ..queries import last_complete_run, latest_best_offers, live_deals, past_deals
 from ..seed import seed_retailers, seed_sample_items
-from ..services import ask, extract
+from ..services import ask, deals, extract
 from ..services.claude import Claude, Unavailable
-from ..services.insights import all_item_insights, item_insight, overview, price_drops, retailer_breakdown
+from ..services.insights import all_item_insights, item_insight, retailer_breakdown
 from ..services.planner import due_at, is_due
-from ..services.report import friendly_time, local_date, local_time, money
+from ..services.pricing import baseline_for_item
 from ..services.runner import RunInProgress, execute_run, is_run_active
 from ..services.scheduler import RunScheduler
 from ..services.search import ClaudeSearchClient, SearchClient
@@ -72,6 +74,7 @@ STATIC_DIR = BASE_DIR / "static"
 SHOWN_TURNS = 40  # on the Ask page; the model gets ask.HISTORY_TURNS of them
 NOT_CONNECTED = "Claude is not connected yet: see docs/assistant.md."
 _EXPORTS = {
+    "deals": Deal,
     "items": Item,
     "retailers": Retailer,
     "runs": Run,
@@ -94,13 +97,13 @@ ITEM_STATUSES = [
 ]
 
 
-def _item_tags(item: Item, offer: Observation | None, due: bool, now) -> set[str]:
+def _item_tags(item: Item, offer: Observation | None, due: bool, on_offer: bool, now) -> set[str]:
     """The ITEM_STATUSES an item is in."""
     snoozed = bool(item.snooze_until and item.snooze_until > now)
     return {
         tag
         for tag, applies in (
-            ("deal", bool(offer and offer.is_deal)),
+            ("deal", on_offer),
             ("due", due),
             ("waiting", item.active and not snoozed and not due),
             ("untracked", offer is None),
@@ -170,10 +173,11 @@ def create_app(
 
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
     templates.env.filters["money"] = money
+    templates.env.filters["per_unit"] = per_unit
+    templates.env.filters["pack"] = pack
     templates.env.filters["localtime"] = local_time
     templates.env.filters["localdate"] = local_date
     templates.env.filters["friendly"] = friendly_time
-    templates.env.filters["pct"] = lambda v: "-" if v is None else f"{v:+.0f}%"
     templates.env.globals.update(
         categories=CATEGORIES,
         category_short=CATEGORY_SHORT,
@@ -200,12 +204,26 @@ def create_app(
             now=context.pop("now", None) or utcnow(),
             msg=request.query_params.get("msg"),
             err=context.pop("err", None) or request.query_params.get("err"),
+            undo=undo_form(request),
             claude_ready=claude.enabled or search_client is not None,
         )
         return templates.TemplateResponse(request, template, context, status_code=status_code)
 
-    def redirect(url: str, *, msg: str | None = None, err: str | None = None) -> RedirectResponse:
-        for key, value in (("msg", msg), ("err", err)):
+    def undo_form(request: Request) -> dict | None:
+        """The Undo button beside a message; only for the app's own undo actions, whatever the address bar says."""
+        match = re.fullmatch(
+            r"(/deals/\d+):(restore)|(/items/\d+/action):(undo_bought)", request.query_params.get("undo", "")
+        )
+        if not match:
+            return None
+        address, action = [g for g in match.groups() if g]
+        return {"address": address, "action": action, "next": request.url.path}
+
+    def redirect(
+        url: str, *, msg: str | None = None, err: str | None = None, undo: str | None = None
+    ) -> RedirectResponse:
+        """Back to a page with a message; `undo` is the form that takes the action back, as "address:action"."""
+        for key, value in (("msg", msg), ("err", err), ("undo", undo)):
             if value:
                 url += ("&" if "?" in url else "?") + f"{key}=" + quote(value)
         return RedirectResponse(url, status_code=303)
@@ -274,56 +292,61 @@ def create_app(
     def apple_touch_icon():
         return FileResponse(STATIC_DIR / "apple-touch-icon.png", media_type="image/png")
 
-    # ---- dashboard ---------------------------------------------------------------------------
+    # ---- home: the deals ----------------------------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
-    def dashboard(request: Request):
+    def home(request: Request):
         with session_factory() as session:
             settings = get_settings(session)
             now = utcnow()
-            items = list(session.scalars(select(Item)))
-            active = [i for i in items if i.watched]
-            best = latest_best_offers(session, [i.id for i in active])
-            enabled_retailers = (
-                session.scalar(select(func.count()).select_from(Retailer).where(Retailer.status == "enabled")) or 0
-            )
-            last_run = session.scalars(select(Run).order_by(Run.id.desc())).first()
-            last_complete = last_complete_run(session)
-            # The last check's own finds first.
-            deals = sorted(
-                current_deals(session, now.date()), key=lambda d: d[0].run_id != getattr(last_complete, "id", None)
-            )
-            deal_ids = {item.id for _, item in deals}
-            drops = (
-                [i for i in price_drops(all_item_insights(session, now), last_complete.id) if i.item.id not in deal_ids]
-                if last_complete
-                else []
-            )
-        # What is being checked: the next to be checked first.
-        watching = sorted(
-            (
-                {"item": i, "offer": best.get(i.id), "due": is_due(i, now, settings), "due_at": due_at(i, settings)}
-                for i in active
-            ),
-            key=lambda w: (not w["due"], w["due_at"] or now, w["item"].name.lower()),
-        )
+            watched = list(session.scalars(select(Item).where(Item.watched)))
+            context = {
+                "item_count": session.scalar(select(func.count()).select_from(Item)),
+                "enabled_retailers": session.scalar(
+                    select(func.count()).select_from(Retailer).where(Retailer.status == "enabled")
+                ),
+                "last_run": session.scalars(select(Run).order_by(Run.id.desc())).first(),
+                "last_complete": last_complete_run(session),
+                "deals": live_deals(session, now),
+                "set_aside": live_deals(session, now, "dismissed"),
+            }
         return render(
             request,
-            "dashboard.html",
+            "home.html",
             settings=settings,
-            nav="dashboard",
+            nav="home",
             now=now,
-            active_count=len(active),
-            due_count=sum(w["due"] for w in watching),
-            item_count=len(items),
-            enabled_retailers=enabled_retailers,
-            last_run=last_run,
-            last_complete=last_complete,
-            deals=deals,
-            drops=drops,
-            watching=watching,
-            next_run=scheduler.next_run_time(),
+            watched_count=len(watched),
+            next_check=next_check_at(watched, settings, now),
+            **context,
         )
+
+    def next_check_at(watched: list[Item], settings, now):
+        """The first daily check that has something to do; None when the daily check is off or nothing is watched."""
+        at = scheduler.next_run_time()
+        if at is None or not watched:
+            return None
+        first_due = min(due_at(i, settings) or now for i in watched).replace(tzinfo=UTC)
+        while at < first_due:
+            at += timedelta(days=1)
+        return at
+
+    @app.post("/deals/{deal_id}")
+    def decide_deal(deal_id: int, action: Annotated[str, Form()], next: Annotated[str, Form()] = "/"):
+        decide = {"dismiss": deals.dismiss, "restore": deals.restore}.get(action)
+        if decide is None:
+            raise HTTPException(400, f"unknown action {action!r}")
+        back = security.safe_next(next, "/")
+        with session_factory() as session:
+            deal = session.get(Deal, deal_id)
+            if deal is None:
+                raise HTTPException(404)
+            try:
+                msg = decide(session, deal)
+            except ValueError as exc:  # already decided, on another device or by a check
+                return redirect(back, err=f"{deal.item.display_name}: {exc}.")
+            undo = f"/deals/{deal.id}:restore" if action == "dismiss" else None
+            return redirect(back, msg=f"{deal.item.display_name}: {msg}", undo=undo)
 
     # ---- items ------------------------------------------------------------------------------
 
@@ -341,6 +364,8 @@ def create_app(
                 session.scalars(select(Item).where(Item.status == "bought").order_by(Item.bought_at.desc()))
             )
             best = latest_best_offers(session, [i.id for i in all_items])
+            insights = {i.item.id: i for i in all_item_insights(session, now)}
+            on_offer = {item.id for _, item in live_deals(session, now)}
         due_ids = {i.id for i in all_items if is_due(i, now, settings)}
         needle = normalize(q)
         searched = [
@@ -353,7 +378,10 @@ def create_app(
                 in normalize(" ".join(filter(None, [item.display_name, item.search_hints, item.notes, item.category])))
             )
         ]
-        tags = {item.id: _item_tags(item, best.get(item.id), item.id in due_ids, now) for item in searched}
+        tags = {
+            item.id: _item_tags(item, best.get(item.id), item.id in due_ids, item.id in on_offer, now)
+            for item in searched
+        }
         counts = Counter(tag for item_tags in tags.values() for tag in item_tags)
 
         def items_url(**filters: str) -> str:
@@ -374,6 +402,9 @@ def create_app(
             items=[item for item in searched if not status or status in tags[item.id]],
             total=len(all_items),
             best=best,
+            insights=insights,
+            sparks={k: sparkline([p.best for p in i.points][-12:]) for k, i in insights.items() if i.n_points >= 2},
+            on_offer=on_offer,
             due_ids=due_ids,
             due_ats={item.id: due_at(item, settings) for item in all_items},
             filters={"q": q, "category": category, "status": status},
@@ -474,30 +505,28 @@ def create_app(
                     select(Observation)
                     .where(Observation.item_id == item_id)
                     .order_by(Observation.observed_at.desc(), Observation.price)
-                    .limit(60)
+                    .limit(30)
                 )
             )
-            checks = list(
-                session.scalars(select(RunItem).where(RunItem.item_id == item_id).order_by(RunItem.id.desc()).limit(10))
-            )
+            last_check = session.scalars(
+                select(RunItem).where(RunItem.item_id == item_id).order_by(RunItem.id.desc())
+            ).first()
+            item_deals = list(session.scalars(select(Deal).where(Deal.item_id == item_id).order_by(Deal.id.desc())))
             settings = get_settings(session)
             now = utcnow()
             insight = item_insight(session, item, now)
-            points = list(
-                session.scalars(
-                    select(PricePoint).where(PricePoint.item_id == item_id).order_by(PricePoint.observed_at.desc())
-                )
-            )
+            usual = baseline_for_item(session, item_id, before=now, window_days=settings.baseline_window_days)
             breakdown = retailer_breakdown(session, item_id, insight.basis)
+            times, suffix = unit_scale(insight.unit)
             chart_html = (
                 line_chart(
                     [
-                        Series("Best price", [(p.at, p.best) for p in insight.points]),
-                        Series("Average of offers", [(p.at, p.avg) for p in insight.points]),
+                        Series("Best price", [(p.at, p.best * times) for p in insight.points]),
+                        Series("Average of offers", [(p.at, p.avg * times) for p in insight.points]),
                     ],
                     chart_id=f"item-{item_id}",
-                    title="Price per check" + (f", per {item.unit or 'unit'}" if insight.basis == "unit" else ""),
-                    unit_suffix=insight.unit_label,
+                    title="Price per check",
+                    unit_suffix=suffix,
                 )
                 if insight.points
                 else ""
@@ -510,11 +539,12 @@ def create_app(
             now=now,
             item=item,
             history=history,
-            checks=checks,
+            last_check=last_check,
+            deals=item_deals,
             due=is_due(item, now, settings),
             due_at=due_at(item, settings),
             insight=insight,
-            points=points,
+            usual=usual,
             breakdown=breakdown,
             chart_html=chart_html,
         )
@@ -562,7 +592,8 @@ def create_app(
                 msg = item_store.apply_action(session, item, action, get_settings(session))
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from None
-        return redirect(security.safe_next(next, f"/items/{item_id}"), msg=f"{item.display_name}: {msg}")
+        undo = f"/items/{item_id}/action:undo_bought" if action in ("bought", "already_bought") else None
+        return redirect(security.safe_next(next, f"/items/{item_id}"), msg=f"{item.display_name}: {msg}", undo=undo)
 
     # ---- Ask ---------------------------------------------------------------------------------
 
@@ -659,69 +690,46 @@ def create_app(
             session.commit()
         return redirect("/retailers", msg=f"Saved {retailer.domain}.")
 
-    # ---- price checks -----------------------------------------------------------------------
+    # ---- history: past deals and checks -------------------------------------------------------
 
-    @app.get("/runs", response_class=HTMLResponse)
-    def runs_page(request: Request):
+    @app.get("/history", response_class=HTMLResponse)
+    def history_page(request: Request):
         with session_factory() as session:
-            runs = list(session.scalars(select(Run).order_by(Run.id.desc()).limit(100)))
-        return render(request, "runs.html", nav="runs", runs=runs)
+            past = past_deals(session, utcnow().date())
+            checks = [
+                (run, json.loads(run.log_json or "{}"))
+                for run in session.scalars(
+                    select(Run)
+                    .options(selectinload(Run.run_items).joinedload(RunItem.item))
+                    .order_by(Run.id.desc())
+                    .limit(20)
+                )
+            ]
+        return render(request, "history.html", nav="history", past=past, checks=checks)
 
     @app.post("/runs/start")
-    def start_run(force: Annotated[str | None, Form()] = None, next: Annotated[str, Form()] = "/runs"):
-        back = security.safe_next(next, "/runs")
+    def start_run(next: Annotated[str, Form()] = "/"):
+        """Check now: what is due, or everything when nothing is."""
+        back = security.safe_next(next, "/")
         client = client_factory()
         if client is None:
             return redirect(back, err=NOT_CONNECTED)
         if is_run_active():
             return redirect(back, err="A price check is already in progress.")
+        with session_factory() as session:
+            settings = get_settings(session)
+            due = any(is_due(i, utcnow(), settings) for i in session.scalars(select(Item)))
 
         def worker() -> None:
             try:
-                execute_run(session_factory, client, trigger="manual", force=bool(force))
+                execute_run(session_factory, client, trigger="manual", force=not due)
             except RunInProgress:
                 log.warning("price check skipped: one is already running")
             except Exception:
                 log.exception("manual price check failed")
 
         threading.Thread(target=worker, name="dealwatch-check", daemon=True).start()
-        return redirect(back, msg="Price check started. It takes a few minutes.")
-
-    @app.get("/runs/{run_id}", response_class=HTMLResponse)
-    def run_detail(request: Request, run_id: int):
-        with session_factory() as session:
-            run = session.get(Run, run_id)
-            if run is None:
-                raise HTTPException(404)
-            report = session.scalar(select(Report).where(Report.run_id == run_id))
-            observations = list(
-                session.execute(
-                    select(Observation, Item)
-                    .join(Item, Item.id == Observation.item_id)
-                    .where(Observation.run_id == run_id)
-                    .order_by(Observation.is_deal.desc(), Observation.score.desc())
-                ).all()
-            )
-            log_data = json.loads(run.log_json) if run.log_json else {}
-            plan_data = json.loads(run.plan_json) if run.plan_json else {}
-        return render(
-            request,
-            "run_detail.html",
-            nav="runs",
-            run=run,
-            report=report,
-            observations=observations,
-            log=log_data,
-            plan_pretty=json.dumps(plan_data, indent=1, ensure_ascii=False),
-        )
-
-    @app.get("/runs/{run_id}/report.md", response_class=PlainTextResponse)
-    def run_report_markdown(run_id: int):
-        with session_factory() as session:
-            report = session.scalar(select(Report).where(Report.run_id == run_id))
-            if report is None:
-                raise HTTPException(404)
-            return report.markdown
+        return redirect(back, msg="Checking prices. It takes a minute or two.")
 
     # ---- settings ---------------------------------------------------------------------------
 
@@ -754,23 +762,7 @@ def create_app(
             added = seed_sample_items(session)
         return redirect("/items", msg=f"Added {added} sample item(s).")
 
-    # ---- tracker and exports ----------------------------------------------------------------
-
-    @app.get("/tracker", response_class=HTMLResponse)
-    def tracker_page(request: Request):
-        with session_factory() as session:
-            now = utcnow()
-            insights = all_item_insights(session, now)
-            ov = overview(session, now, insights)
-            sparks = {i.item.id: sparkline([p.best for p in i.points][-12:]) for i in insights if i.n_points >= 2}
-        tracked = sorted(
-            [i for i in insights if i.n_points],
-            key=lambda i: i.change_vs_prev_pct if i.change_vs_prev_pct is not None else 0,
-        )
-        untracked = [i for i in insights if not i.n_points]
-        return render(
-            request, "tracker.html", nav="tracker", ov=ov, tracked=tracked, untracked=untracked, sparks=sparks
-        )
+    # ---- exports -----------------------------------------------------------------------------
 
     def _csv_response(model, filename: str, where=None) -> Response:
         skip = _EXPORT_SKIP.get(filename, set())

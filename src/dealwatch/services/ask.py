@@ -16,14 +16,14 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .. import items as item_store
+from ..formatting import local_date, money, per_unit
 from ..items import Action
 from ..models import ChatMessage, Item, Observation, utcnow
-from ..queries import current_deals, last_complete_run, latest_best_offers
+from ..queries import last_complete_run, latest_best_offers, live_deals
 from ..settings import Settings
 from .claude import Claude, Unavailable
 from .insights import item_insight
 from .planner import is_due
-from .report import local_date, money
 from .similar import find_similar
 from .tool import Tool, tool
 
@@ -138,35 +138,36 @@ def make_tools(session: Session, settings: Settings) -> list[Tool]:
         if ins.n_points:
             lines += [
                 f"checks with prices: {ins.n_points} since {local_date(ins.first_seen, settings.timezone)}",
-                f"latest best: {money(ins.last.best, cur)}{ins.unit_label} at {ins.last.domain}",
-                f"lowest ever: {money(ins.low, cur)}{ins.unit_label} on {local_date(ins.low_at, settings.timezone)} at {ins.low_domain}",
-                f"30-day average of best prices: {money(ins.avg_30d, cur)}{ins.unit_label}, trend {ins.trend}",
+                f"latest best: {per_unit(ins.last.best, ins.unit, cur)} at {ins.last.domain}",
+                f"lowest ever: {per_unit(ins.low, ins.unit, cur)} on {local_date(ins.low_at, settings.timezone)} at {ins.low_domain}",
+                f"30-day average of best prices: {per_unit(ins.avg_30d, ins.unit, cur)}, trend {ins.trend}",
                 f"cheapest most often at: {ins.best_domain}",
             ]
         offers = session.scalars(
             select(Observation).where(Observation.item_id == item_id).order_by(Observation.id.desc()).limit(6)
         )
         for o in offers:
-            per_unit = f" ({money(o.unit_price, cur)}/{o.unit})" if o.unit_price is not None else ""
+            each = f" ({per_unit(o.unit_price, o.unit, cur)})" if o.unit_price is not None else ""
             promo = f", {o.promo_type}: {o.promo_text}" if o.promo_type != "none" else ""
             lines.append(
-                f"offer {local_date(o.observed_at, settings.timezone)}: {money(o.price, cur)}{per_unit} at "
+                f"offer {local_date(o.observed_at, settings.timezone)}: {money(o.price, cur)}{each} at "
                 f"{o.retailer_domain}{promo}{', DEAL' if o.is_deal else ''}"
             )
         return "\n".join(lines)
 
     @tool
     def latest_deals() -> str:
-        """The current deals, best first, with the reasons: each item's deal from its most recent check, unless the
-        offer has ended."""
-        deals = current_deals(session, utcnow().date())
-        if not deals:
-            return "No current deals." if last_complete_run(session) else "No price check has completed yet."
-        return "\n".join(
-            f"{item.display_name}: {money(o.price, settings.currency)} at {o.retailer_domain}, found "
-            f"{local_date(o.observed_at, settings.timezone)} ({o.reasons})"
-            for o, item in deals
-        )
+        """The deals that are on now, best first, with the reasons. What they set aside is listed last."""
+        now = utcnow()
+        lines = [
+            f"{item.display_name}: {money(d.price, settings.currency)} at {d.retailer_domain}, found "
+            f"{local_date(d.first_seen_at, settings.timezone)} ({d.reason}){' - set aside' if aside else ''}"
+            for aside in (False, True)
+            for d, item in live_deals(session, now, "dismissed" if aside else "open")
+        ]
+        if lines:
+            return "\n".join(lines)
+        return "No current deals." if last_complete_run(session) else "No price check has completed yet."
 
     @tool
     def add_item(

@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal, Protocol
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -27,33 +28,30 @@ BATCH_TIMEOUT_S = 600  # a batch of six items with a few searches each takes one
 
 # Static, so it reads the same for every batch; what changes per batch is in the message.
 SYSTEM_PROMPT = """You are Dealwatch, a price-research assistant for one household in the Netherlands.
-You receive a small batch of shopping-list items plus the shops (domains) you may use. Find the current price and
-any promotion for each item at those shops with WebSearch, and open a product page with WebFetch only when the search
-result does not show the price or the pack size. Then call record_item once for every item in the batch.
+You get a small batch of items and, per category, the shops to look in. Find each item's best current price there, then
+call record_item for every item, all in one turn.
 
-How to search (the app enforces the shops and a budget of web lookups, so be frugal):
-- Start with ONE query per item: product name + brand + the pack hints, in Dutch, e.g. "Page keukenpapier 8 rollen
-  aanbieding". Add one more query for an item only when the first gave nothing usable.
-- Prefer retailer product and offer pages. Ignore blogs, forums, price-history sites and expired promotion pages.
+Searching (the app enforces the shops and a budget of web lookups):
+- ONE WebSearch per item: brand + product + pack hints, in Dutch, ending in "aanbieding". A second one only when the
+  first gave nothing usable. Search all items in the same turn.
+- Open a page with WebFetch only when it changes the outcome: the offer looks at or under good_price or a target, or
+  there is a promotion on an item without usual_price, and the search result alone does not prove it. An ordinary
+  price needs no page.
+- Ignore blogs, forums, price-history sites, and folders or bonus pages of another week than the one given.
 
-What to record:
-- Only offers you actually saw, with the exact URL of that page or search result. Never invent prices, URLs, pack
-  sizes or promotions. If a price is uncertain (old snippet, unclear pack), lower confidence and say why in evidence.
-- price is what you pay now for the listed pack, in EUR as a decimal number (4.99). If the listing shows a promotion
-  price and a regular ("van") price, put the promotion price in price and the regular price in list_price.
-- pack_quantity: how many of the item's unit are in the pack (8 rolls, 1000 ml, 60 tablets, 40 washes). For unit
-  "piece" and a single product use 1. Null when you cannot tell. unit echoes the item's unit.
-- Multi-buy promotions ("1+1 gratis", "2e halve prijs", "3 voor 10"): record the effective price for the TOTAL
-  quantity you get (price = total paid, pack_quantity = total units) with promo_type "multibuy", explained in promo_text.
-- Household bulk packs (voordeelverpakking, 2 to 6 packs) only when the item has bulk_ok true; never pallets or
-  commercial quantities. At most 3 offers per item, best value first.
-- Only shops from the list. Skip marketplace or third-party sellers with unrealistic prices; say so in note.
-- promo_type: none, sale, multibuy, bundle, bulk, clearance or member (member = loyalty-card price).
-- valid_until: the promotion's end date as YYYY-MM-DD when shown, else null.
-- evidence: a short quote or paraphrase of the listing showing price and pack (at most 200 characters).
-- Nothing credible found: record_item with status "not_found" and a short note.
-- note and promo_text in English, briefly.
-When every item is recorded, reply with one short line and stop."""
+Recording:
+- Only offers you saw, with their exact URL. Never invent or guess prices, packs or promotions.
+- Skip "vanaf" (from) prices, price ranges, and marketplace sellers with unrealistic prices.
+- At most 2 offers per item, cheapest per unit first. Household multi-packs only when bulk_ok is true; never pallets.
+- price: what you pay in total now, in EUR (4.99). list_price: the regular ("van") price when shown.
+- pack_quantity: how many of the item's unit you get (8 rolls, 1000 ml, 60 tablets; 1 for a single piece), null when
+  unclear. For "1+1 gratis" or "3 voor 10": the total paid and the total quantity, promo_type multibuy.
+- promo_text: the offer in a few English words ("2+1 free"), null without one. valid_until: its end date, when shown.
+- seen_on: "page" when you read this price on a page you opened, else "search".
+- confidence: 0.8 or more for a price read on the shop's page, 0.5 to 0.7 for a clear and current search result, under
+  0.5 for anything old, unclear or of an unknown pack. evidence: the quote with price and pack, at most 120 characters.
+- Nothing credible: status not_found. note: at most 12 words, only when something needs explaining.
+Then reply "done"."""
 
 
 class Offer(BaseModel):
@@ -70,6 +68,7 @@ class Offer(BaseModel):
     promo_type: str = Field("none", description=", ".join(PROMO_TYPES))
     promo_text: str | None = None
     valid_until: str | None = Field(None, description="YYYY-MM-DD or null")
+    seen_on: Literal["page", "search"] = "search"
     confidence: float = Field(0.5, description="0.0 to 1.0")
     evidence: str = ""
 
@@ -124,8 +123,18 @@ class GroupSearchResult:
     model: str
     results: list[ItemResult] = field(default_factory=list)
     lookups: list[str] = field(default_factory=list)
+    tokens: int = 0
     error: str | None = None
     stop: bool = False  # nothing more can run now (plan limit, sign-in): the check stops here
+
+    def opened(self, url: str) -> bool:
+        """Whether this page was read in the run, whatever its query string or scheme."""
+        return _page_key(url) in {_page_key(line[6:]) for line in self.lookups if line.startswith("page: ")}
+
+
+def _page_key(url: str) -> str:
+    parts = urlparse(url)
+    return f"{parts.netloc.removeprefix('www.')}{parts.path}".rstrip("/").lower()
 
 
 class SearchClient(Protocol):
@@ -135,15 +144,15 @@ class SearchClient(Protocol):
 def build_user_message(group: PlannedGroup, settings: Settings, today: date) -> str:
     body = {
         "date": today.isoformat(),
-        "locale": {"country": settings.country, "city": settings.city, "currency": settings.currency, "language": "nl"},
+        "week": today.isocalendar().week,
+        "place": f"{settings.city}, {settings.country}",
         "web_lookup_budget": group.max_uses,
-        "shops": group.retailers,
+        "shops": group.shops,
         "items": [item.to_prompt_dict() for item in group.items],
     }
     return (
-        "Find current prices and promotions for these items. Item fields: baseline is the normal price we have seen "
-        "before (per baseline_basis: per unit or per pack), a good deal is clearly below it; target_price and "
-        "target_unit_price are prices at which we definitely buy.\n\n" + json.dumps(body, ensure_ascii=False, indent=1)
+        "Find the current prices. usual_price is the item's normal price and good_price what we would call a deal, both "
+        "per unit or per pack as prices_are_per says.\n\n" + json.dumps(body, ensure_ascii=False, separators=(",", ":"))
     )
 
 
@@ -164,8 +173,8 @@ class ClaudeSearchClient:
             Args:
                 item_id: The item's item_id from the batch.
                 status: found when at least one credible offer is recorded, else not_found.
-                note: One short English line: what you found, or why nothing.
-                offers: Up to 3 offers, best value first. Empty for not_found.
+                note: At most 12 words, only when something needs explaining.
+                offers: Up to 2 offers, cheapest per unit first. Empty for not_found.
             """
             if item_id not in ids:
                 raise ValueError(f"item {item_id} is not in this batch; use one of {sorted(ids)}")
@@ -175,6 +184,10 @@ class ClaudeSearchClient:
 
         web = WebPolicy(allowed=group.allowed_domains, blocked=group.blocked_domains, budget=group.max_uses)
         result = GroupSearchResult(group_index=group.index, model=settings.search_model)
+
+        def count(tokens: int) -> None:
+            result.tokens = tokens
+
         try:
             self.claude.ask(
                 build_user_message(group, settings, today),
@@ -185,6 +198,7 @@ class ClaudeSearchClient:
                 web=web,
                 timeout=BATCH_TIMEOUT_S,
                 max_turns=group.max_uses + 2 * len(group.items) + 4,
+                on_usage=count,
             )
         except CannotRun as exc:
             result.error, result.stop = str(exc), True

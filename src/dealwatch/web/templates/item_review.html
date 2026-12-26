@@ -13,7 +13,7 @@
     <dl class="kv">
       {% if extracted.product_title %}<dt>Seen as</dt><dd>{{ extracted.product_title }}</dd>{% endif %}
       {% if extracted.price %}<dt>Price seen</dt><dd>{{ extracted.price|money(settings.currency) }}{% if extracted.retailer_domain %} at {{ extracted.retailer_domain }}{% endif %}</dd>{% endif %}
-      {% if extracted.pack_quantity %}<dt>Pack</dt><dd>{{ extracted.pack_quantity|round(2) }} {{ extracted.unit or '' }}</dd>{% endif %}
+      {% if extracted.pack_quantity %}<dt>Pack</dt><dd>{{ extracted.pack_quantity|pack(extracted.unit) }}</dd>{% endif %}
       <dt>Sure</dt><dd><span class="badge {{ 'ok' if extracted.confidence >= 0.7 else ('warn' if extracted.confidence >= 0.4 else 'danger') }}">{{ (extracted.confidence * 100)|round|int }}%</span> <span class="muted small">{{ extracted.summary }}</span></dd>
     </dl>
   </div>

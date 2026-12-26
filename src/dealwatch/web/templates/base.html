@@ -16,21 +16,21 @@
 </head>
 <body>
 {% include "_icons.html" %}
-{% set more_pages = {'tracker': ('/tracker', 'chart', 'Tracker'), 'runs': ('/runs', 'play', 'Checks'), 'retailers': ('/retailers', 'store', 'Shops'), 'settings': ('/settings', 'sliders', 'Settings')} %}
+{% set more_pages = {'ask': ('/ask', 'message', 'Ask'), 'retailers': ('/retailers', 'store', 'Shops'), 'settings': ('/settings', 'sliders', 'Settings')} %}
 <header class="topbar">
   <div class="topbar-in">
     <a class="brand" href="/"><span class="brand-mark">{{ icon('tag') }}</span>Dealwatch</a>
     {% if nav is defined %}
     <nav class="topnav" aria-label="Main">
-      <a href="/" class="{{ 'active' if nav == 'dashboard' }}">{{ icon('home', 'sm') }} Home</a>
-      <a href="/items" class="{{ 'active' if nav == 'items' }}">{{ icon('list', 'sm') }} Items</a>
-      <a href="/ask" class="{{ 'active' if nav == 'ask' }}">{{ icon('message', 'sm') }} Ask</a>
+      <a href="/" class="{{ 'active' if nav == 'home' }}">{{ icon('tag', 'sm') }} Deals</a>
+      <a href="/items" class="{{ 'active' if nav == 'items' }}">{{ icon('list', 'sm') }} List</a>
+      <a href="/history" class="{{ 'active' if nav == 'history' }}">{{ icon('chart', 'sm') }} History</a>
       {% for key, (href, ic, label) in more_pages.items() %}<a href="{{ href }}" class="{{ 'active' if nav == key }}">{{ icon(ic, 'sm') }} {{ label }}</a>{% endfor %}
     </nav>
     {% endif %}
     {% block header_actions %}
     <div class="top-actions">
-      {% if run_active %}<a class="badge running" href="/runs">{{ icon('refresh', 'sm') }} checking prices</a>{% endif %}
+      {% if run_active %}<a class="badge running" href="/">{{ icon('refresh', 'sm') }} checking prices</a>{% endif %}
       {% if not claude_ready %}<span class="badge danger" title="See docs/assistant.md">{{ icon('alert', 'sm') }} Claude not connected</span>{% endif %}
       <a class="btn primary small hide-mobile" href="/items/new">{{ icon('plus', 'sm') }} Add item</a>
     </div>
@@ -38,16 +38,17 @@
   </div>
 </header>
 <main>
-  {% if msg %}<div class="flash ok">{{ icon('check', 'sm') }} {{ msg }}</div>{% endif %}
+  {% if msg %}<div class="flash ok" role="status">{{ icon('check', 'sm') }} <span>{{ msg }}</span>
+    {%- if undo %}<form method="post" action="{{ undo.address }}"><input type="hidden" name="action" value="{{ undo.action }}"><input type="hidden" name="next" value="{{ undo.next }}"><button type="submit" class="small">Undo</button></form>{% endif %}</div>{% endif %}
   {% if err %}<div class="flash err">{{ icon('alert', 'sm') }} {{ err }}</div>{% endif %}
   {% block content %}{% endblock %}
 </main>
 {% if nav is defined %}
 <nav class="tabbar" aria-label="Main">
-  <a href="/" class="{{ 'active' if nav == 'dashboard' }}">{{ icon('home') }}<span>Home</span></a>
-  <a href="/items" class="{{ 'active' if nav == 'items' }}">{{ icon('list') }}<span>Items</span></a>
+  <a href="/" class="{{ 'active' if nav == 'home' }}">{{ icon('tag') }}<span>Deals</span></a>
+  <a href="/items" class="{{ 'active' if nav == 'items' }}">{{ icon('list') }}<span>List</span></a>
   <a href="/items/new" class="tab-add" aria-label="Add item">{{ icon('plus') }}<span>Add</span></a>
-  <a href="/ask" class="{{ 'active' if nav == 'ask' }}">{{ icon('message') }}<span>Ask</span></a>
+  <a href="/history" class="{{ 'active' if nav == 'history' }}">{{ icon('chart') }}<span>History</span></a>
   <details class="tab-more {{ 'active' if nav in more_pages }}" data-close-outside>
     <summary>{{ icon('more') }}<span>More</span></summary>
     <div class="more-menu">

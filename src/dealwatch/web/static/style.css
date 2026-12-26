@@ -162,10 +162,10 @@ a.row:hover { background: color-mix(in srgb, var(--accent-soft) 55%, transparent
 .deal-price .now { font-size: 24px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .deal-price .was { color: var(--muted); text-decoration: line-through; font-variant-numeric: tabular-nums; }
 .deal-price .per { color: var(--muted); font-size: 13px; }
-.deal-why { color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.deal-why { color: var(--muted); font-size: 13px; display: flex; gap: 6px; }
 .deal-foot { display: flex; align-items: center; gap: 10px; }
 .deal-foot .btn { margin-left: auto; flex: none; }
-.deal-foot .row-action { margin-left: auto; } .deal-foot .row-action + .btn { margin-left: 0; }
+.deal-foot { flex-wrap: wrap; } .deal-price { flex: 1 1 100%; } .deal-foot form { flex: none; }
 .hint { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-radius: var(--radius); background: color-mix(in srgb, var(--card) 70%, transparent);
         border: 1px dashed var(--line-strong); color: var(--muted); margin-bottom: 14px; font-size: 14px; }
 .hint > .ic { color: var(--ok); }
@@ -199,6 +199,7 @@ tr.deal td { background: color-mix(in srgb, var(--deal-soft) 70%, transparent); 
 
 /* ---------- flash and notices ---------- */
 .flash { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-radius: 12px; margin-bottom: 14px; font-size: 14px; }
+.flash form { margin-left: auto; }
 .flash.ok { background: var(--ok-soft); color: var(--ok); }
 .flash.err { background: var(--danger-soft); color: var(--danger); }
 .notice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; margin: 10px 0 14px; background: var(--warn-soft); color: var(--text); font-size: 14px; }
@@ -309,38 +310,31 @@ section.form-section:first-of-type { border-top: 0; padding-top: 2px; }
 .item-head .tile .ic { width: 24px; height: 24px; }
 .item-head h1 { margin: 0 0 4px; font-size: 23px; }
 .item-head .meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.price-hero { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; gap: 0; padding: 0; overflow: hidden; }
+.price-hero { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 0; padding: 0; overflow: hidden; }
 .price-hero > div { padding: 14px 16px; border-left: 1px solid var(--line); }
 .price-hero > div:first-child { border-left: 0; }
 .price-hero .big { font-size: 26px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .price-hero .mid { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .price-hero .lbl { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
 @media (max-width: 760px) {
-  .price-hero { grid-template-columns: 1fr 1fr 1fr; }
+  .price-hero { grid-template-columns: 1fr 1fr; }
   .price-hero > div:first-child { grid-column: 1 / -1; border-bottom: 1px solid var(--line); }
   .price-hero > div:nth-child(2) { border-left: 0; }
 }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
-.kpis .card { margin: 0; padding: 12px 14px; }
-.kpis .v { font-size: 20px; font-weight: 750; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
-.kpis .l { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
-.delta-down { color: var(--ok); font-variant-numeric: tabular-nums; } .delta-up { color: var(--danger); font-variant-numeric: tabular-nums; }
+.row-details > summary { list-style: none; cursor: pointer; } .row-details > summary::-webkit-details-marker { display: none; }
+.row-more { padding: 0 16px 12px 36px; } .row-more p { margin: 4px 0; overflow-wrap: anywhere; }
 .more-block { margin: 10px 0; }
 .more-block > summary { padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .more-block[open] > summary { margin-bottom: 10px; }
 .more-block > summary .faint { font-weight: 500; }
 .danger-zone { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; align-items: center; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
 
-/* ---------- report ---------- */
-.report { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 6px 20px 16px; overflow-x: auto; }
-.report table { margin: 8px 0; } .report h1 { font-size: 20px; } .report h2 { font-size: 17px; } .report h3 { font-size: 15px; }
-.report blockquote { border-left: 3px solid var(--deal); margin: 8px 0; padding: 4px 10px; color: var(--muted); }
+/* ---------- settings ---------- */
 .settings-group { margin-bottom: 16px; }
 .settings-group h2 { margin-top: 0; }
 .settings-row { display: grid; grid-template-columns: 260px 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: start; }
 .settings-row:last-child { border-bottom: 0; }
 @media (max-width: 760px) { .settings-row { grid-template-columns: 1fr; gap: 6px; } th, td { padding: 9px 10px; } }
-.warnbox { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 8px 12px; border-radius: 8px; margin: 10px 0; }
 
 /* ---------- data-viz tokens (reference palette; slots 1-2 validated in both modes) ---------- */
 .viz { --viz-surface: #ffffff; --viz-ink: #0b0b0b; --viz-ink-2: #52514e; --viz-muted: #898781; --viz-grid: #e1e0d9; --viz-axis: #c3c2b7;

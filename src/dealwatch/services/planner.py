@@ -1,8 +1,9 @@
 """Decide what to check this run and how to batch it so each Claude run covers several items.
 
-Grouping strategy: due items are sorted by urgency, grouped by category (so one call searches similar
-shops), chunked to `group_size`, and capped at `max_groups_per_run`. Each group gets the retailer domains
-that serve its category, which become the allowlist the app holds Claude's searches and page reads to.
+Every Claude run has a fixed cost, so the plan aims for few, full batches: due items are sorted by urgency and
+grouped by category, small categories share a batch, and items that are nearly due ride along when a batch has
+room (which also lines their schedules up, so later checks share a run too). Each batch gets the shops that serve
+its categories; they become the allowlist the app holds Claude's searches and page reads to.
 """
 
 from __future__ import annotations
@@ -15,10 +16,11 @@ from sqlalchemy.orm import Session
 
 from ..models import Item, Retailer
 from ..settings import Settings
-from .pricing import Baseline, baseline_for_item
+from .pricing import Baseline, baseline_for_item, deal_bar
 
 PRIORITY_RANK = {"need": 0, "stock_up": 1, "wishlist": 2}
 DUE_SLACK = timedelta(hours=12)  # so a weekly item checked Mon 02:35 is due again Mon 02:30
+RIDE_ALONG = timedelta(days=2)  # how early an item may join a batch that runs anyway, at most a third of its interval
 
 
 @dataclass
@@ -35,8 +37,7 @@ class PlannedItem:
     target_unit_price: float | None
     baseline: float | None = None
     baseline_basis: str | None = None
-    baseline_n: int = 0
-    lowest_seen: float | None = None
+    good_price: float | None = None  # at or under this it is a deal, on the baseline's footing
 
     @property
     def display_name(self) -> str:
@@ -45,26 +46,26 @@ class PlannedItem:
     def to_prompt_dict(self) -> dict:
         data = {
             "item_id": self.id,
+            "category": self.category,
             "name": self.name,
             "brand": self.brand,
             "hints": self.search_hints,
             "unit": self.unit or "piece",
             "bulk_ok": self.bulk_ok,
-            "priority": self.priority,
+            "usual_price": self.baseline,
+            "good_price": self.good_price,
+            "prices_are_per": ("unit" if self.baseline_basis == "unit" else "pack") if self.baseline else None,
             "target_price": self.target_price,
             "target_unit_price": self.target_unit_price,
-            "baseline": self.baseline,
-            "baseline_basis": self.baseline_basis,
         }
-        return {k: v for k, v in data.items() if v is not None or k in ("item_id", "name")}
+        return {k: v for k, v in data.items() if v is not None}
 
 
 @dataclass
 class PlannedGroup:
     index: int
-    category: str
     items: list[PlannedItem]
-    retailers: list[dict]  # [{"name":..., "domain":...}] suggested shops
+    shops: dict[str, list[str]]  # category -> domains of the shops to look in
     allowed_domains: list[str]
     blocked_domains: list[str]
     max_uses: int  # web lookups (searches and page reads) allowed for the batch
@@ -72,12 +73,10 @@ class PlannedGroup:
     def to_dict(self) -> dict:
         return {
             "index": self.index,
-            "category": self.category,
             "items": [
                 {"id": i.id, "name": i.display_name, "priority": i.priority, "baseline": i.baseline} for i in self.items
             ],
-            "retailers": self.retailers,
-            "allowed_domains": self.allowed_domains,
+            "shops": self.shops,
             "blocked_domains": self.blocked_domains,
             "max_uses": self.max_uses,
         }
@@ -86,10 +85,8 @@ class PlannedGroup:
 @dataclass
 class RunPlan:
     groups: list[PlannedGroup] = field(default_factory=list)
-    deferred: list[PlannedItem] = field(default_factory=list)  # due, but over the batch cap
+    deferred: list[str] = field(default_factory=list)  # names of due items over the batch cap
     not_due: list[str] = field(default_factory=list)  # names of watched items skipped this run
-    enabled_retailers: list[str] = field(default_factory=list)
-    blocked_retailers: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -99,20 +96,21 @@ class RunPlan:
     def to_dict(self) -> dict:
         return {
             "groups": [g.to_dict() for g in self.groups],
-            "deferred": [i.display_name for i in self.deferred],
+            "deferred": self.deferred,
             "not_due": self.not_due,
-            "enabled_retailers": self.enabled_retailers,
-            "blocked_retailers": self.blocked_retailers,
             "warnings": self.warnings,
         }
+
+
+def _interval(item: Item, settings: Settings) -> timedelta:
+    return timedelta(days=item.check_interval_days or settings.interval_for(item.priority))
 
 
 def due_at(item: Item, settings: Settings) -> datetime | None:
     """When an active item is next due: after its interval and any snooze. None means due now (never checked)."""
     times = [item.snooze_until] if item.snooze_until else []
     if item.last_checked_at is not None:
-        interval_days = item.check_interval_days or settings.interval_for(item.priority)
-        times.append(item.last_checked_at + timedelta(days=interval_days) - DUE_SLACK)
+        times.append(item.last_checked_at + _interval(item, settings) - DUE_SLACK)
     return max(times, default=None)
 
 
@@ -123,6 +121,13 @@ def is_due(item: Item, now: datetime, settings: Settings) -> bool:
     return at is None or at <= now
 
 
+def _may_ride_along(item: Item, now: datetime, settings: Settings) -> bool:
+    """Nearly due, and not skipped because it was bought."""
+    if item.snooze_until and item.snooze_until > now:
+        return False
+    return due_at(item, settings) <= now + min(RIDE_ALONG, _interval(item, settings) / 3)
+
+
 def _urgency_key(item: Item) -> tuple:
     return (PRIORITY_RANK.get(item.priority, 9), item.last_checked_at or datetime.min, item.id)
 
@@ -131,7 +136,22 @@ def _chunks(seq: list, size: int) -> list[list]:
     return [seq[i : i + size] for i in range(0, len(seq), max(1, size))]
 
 
-def _to_planned_item(item: Item, baseline: Baseline) -> PlannedItem:
+def _batches(items: list[Item], size: int) -> list[list[Item]]:
+    """Items by category in batches of at most `size`, small categories together, most urgent batch first."""
+    by_category: dict[str, list[Item]] = {}
+    for item in items:
+        by_category.setdefault(item.category, []).append(item)
+    batches: list[list[Item]] = []
+    for chunk in (c for group in by_category.values() for c in _chunks(group, size)):
+        room = next((b for b in batches if len(b) + len(chunk) <= size), None)
+        if room is None:
+            batches.append(chunk)
+        else:
+            room.extend(chunk)
+    return sorted(batches, key=lambda b: min(_urgency_key(i) for i in b))
+
+
+def _to_planned_item(item: Item, baseline: Baseline, settings: Settings) -> PlannedItem:
     return PlannedItem(
         id=item.id,
         name=item.name,
@@ -145,8 +165,9 @@ def _to_planned_item(item: Item, baseline: Baseline) -> PlannedItem:
         target_unit_price=item.target_unit_price,
         baseline=baseline.value,
         baseline_basis=baseline.basis,
-        baseline_n=baseline.n,
-        lowest_seen=baseline.lowest,
+        good_price=round(baseline.value * (1 - deal_bar(item.priority, baseline, settings) / 100), 4)
+        if baseline.value
+        else None,
     )
 
 
@@ -156,8 +177,6 @@ def build_plan(session: Session, settings: Settings, *, now: datetime, force: bo
     retailers = list(session.scalars(select(Retailer).order_by(Retailer.sort_order, Retailer.name)))
     enabled = [r for r in retailers if r.status == "enabled"]
     blocked = [r for r in retailers if r.status == "blocked"]
-    plan.enabled_retailers = [r.domain for r in enabled]
-    plan.blocked_retailers = [r.domain for r in blocked]
 
     due = [i for i in items if force or is_due(i, now, settings)]
     plan.not_due = [i.display_name for i in items if i not in due]
@@ -171,46 +190,49 @@ def build_plan(session: Session, settings: Settings, *, now: datetime, force: bo
         return plan
 
     due.sort(key=_urgency_key)
-    by_category: dict[str, list[Item]] = {}
-    for item in due:
-        by_category.setdefault(item.category, []).append(item)
-
-    raw_groups: list[tuple[str, list[Item]]] = []
-    for category, cat_items in by_category.items():
-        for chunk in _chunks(cat_items, settings.group_size):
-            raw_groups.append((category, chunk))
-    raw_groups.sort(key=lambda g: min(_urgency_key(i) for i in g[1]))
-
-    kept = raw_groups[: settings.max_groups_per_run]
-    for _, chunk in raw_groups[settings.max_groups_per_run :]:
-        plan.deferred.extend(_to_planned_item(i, Baseline()) for i in chunk)
-    if plan.deferred:
+    batches = _batches(due, settings.group_size)
+    kept, over = batches[: settings.max_groups_per_run], batches[settings.max_groups_per_run :]
+    plan.deferred = [i.display_name for batch in over for i in batch]
+    if over:
         plan.warnings.append(
             f"{len(plan.deferred)} due item(s) deferred to the next run by the batch cap ({settings.max_groups_per_run})."
         )
+    else:
+        room = sum(settings.group_size - len(b) for b in kept)
+        early = [i for i in items if i not in due and _may_ride_along(i, now, settings)]
+        early = sorted(early, key=lambda i: due_at(i, settings))[:room]
+        # Only as many as fit without starting another batch.
+        while early and len(_batches([*due, *early], settings.group_size)) > len(kept):
+            early.pop()
+        kept = _batches([*due, *early], settings.group_size)
+    planned = {i.id for batch in batches for i in batch} | {i.id for batch in kept for i in batch}
+    plan.not_due = [i.display_name for i in items if i.id not in planned]
 
-    for index, (category, chunk) in enumerate(kept, start=1):
-        serving = [r for r in enabled if r.serves(category)]
-        if settings.search_mode == "allowlist" and not serving:
-            serving = enabled
-            plan.warnings.append(
-                f"No enabled retailer is tagged for category '{category}'; using all enabled retailers for that batch."
-            )
-        planned_items = [
-            _to_planned_item(i, baseline_for_item(session, i.id, before=now, window_days=settings.baseline_window_days))
-            for i in chunk
-        ]
-        max_uses = max(1, min(settings.max_searches_per_group, 2 * len(chunk) + 1))
+    for index, batch in enumerate(kept, start=1):
+        shops: dict[str, list[str]] = {}
+        for category in dict.fromkeys(i.category for i in batch):
+            serving = [r.domain for r in enabled if r.serves(category)]
+            if settings.search_mode == "allowlist" and not serving:
+                serving = [r.domain for r in enabled]
+                plan.warnings.append(f"No enabled shop is tagged for '{category}': all enabled shops are used for it.")
+            shops[category] = serving
         plan.groups.append(
             PlannedGroup(
                 index=index,
-                category=category,
-                items=planned_items,
-                retailers=[{"name": r.name, "domain": r.domain} for r in serving],
-                allowed_domains=[r.domain for r in serving] if settings.search_mode == "allowlist" else [],
+                items=[
+                    _to_planned_item(
+                        i,
+                        baseline_for_item(session, i.id, before=now, window_days=settings.baseline_window_days),
+                        settings,
+                    )
+                    for i in batch
+                ],
+                shops=shops,
+                allowed_domains=list(dict.fromkeys(d for domains in shops.values() for d in domains))
+                if settings.search_mode == "allowlist"
+                else [],
                 blocked_domains=[r.domain for r in blocked] if settings.search_mode == "open" else [],
-                max_uses=max_uses,
+                max_uses=max(1, min(settings.max_searches_per_group, 2 * len(batch) + 1)),
             )
         )
-
     return plan

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from .models import Item, Observation, Run
+from .models import Deal, Item, Observation, Run
 
 
 def _latest_check_per_item(item_ids: list[int]):
@@ -42,29 +42,31 @@ def last_complete_run(session: Session) -> Run | None:
     return session.scalars(select(Run).where(Run.status.in_(["success", "partial"])).order_by(Run.id.desc())).first()
 
 
-def current_deals(session: Session, today: date) -> list[tuple[Observation, Item]]:
-    """The best deal of each watched item from its most recent check, unless the offer has ended; best first.
-
-    A daily check only looks at the items that are due, so the last check alone would hide the deals the checks
-    before it found for the other items."""
-    item_ids = list(session.scalars(select(Item.id).where(Item.watched)))
-    if not item_ids:
-        return []
-    latest = _latest_check_per_item(item_ids)
+def live_deals(session: Session, now: datetime, status: str = "open") -> list[tuple[Deal, Item]]:
+    """The deals that are still on, best first: the open ones, or those set aside. Paused items and items bought,
+    for now or for good, are left out."""
     rows = session.execute(
-        select(Observation, Item)
-        .join(Item, Item.id == Observation.item_id)
-        .join(latest, (Observation.item_id == latest.c.item_id) & (Observation.run_id == latest.c.run_id))
+        select(Deal, Item)
+        .join(Item, Item.id == Deal.item_id)
         .where(
-            Observation.is_deal.is_(True),
-            or_(Observation.valid_until.is_(None), Observation.valid_until >= today),
+            Item.watched,
+            or_(Item.snooze_until.is_(None), Item.snooze_until <= now),
+            Deal.status == status,
+            Deal.ended_at.is_(None),
+            or_(Deal.valid_until.is_(None), Deal.valid_until >= now.date()),
         )
-        .order_by(Observation.score.desc())
-    ).all()
-    seen: set[int] = set()
-    deals = []
-    for obs, item in rows:
-        if item.id not in seen:
-            seen.add(item.id)
-            deals.append((obs, item))
-    return deals
+        .order_by(func.coalesce(Deal.discount_pct, 0).desc(), Deal.id)
+    )
+    return [(deal, item) for deal, item in rows]
+
+
+def past_deals(session: Session, today: date, limit: int = 200) -> list[tuple[Deal, Item]]:
+    """Every deal that is over, newest first."""
+    rows = session.execute(
+        select(Deal, Item)
+        .join(Item, Item.id == Deal.item_id)
+        .where(or_(Deal.ended_at.is_not(None), Deal.valid_until < today))
+        .order_by(Deal.first_seen_at.desc(), Deal.id.desc())
+        .limit(limit)
+    )
+    return [(deal, item) for deal, item in rows]

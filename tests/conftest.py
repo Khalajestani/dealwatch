@@ -61,8 +61,8 @@ class FakeSearchClient:
         if group.index in (self.fail_group, self.stop_group):
             result.error, result.stop = "simulated batch failure", group.index == self.stop_group
             return result
-        domains = [r["domain"] for r in group.retailers] or ["example.com"]
         for item in group.items:
+            domains = group.shops[item.category] or ["example.com"]
             rng = random.Random(f"{self.seed}:{item.id}:{today.isoformat()}")
             result.lookups.append(f"search: {item.display_name} aanbieding")
             if rng.random() < 0.08:

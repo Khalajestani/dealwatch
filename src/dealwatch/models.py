@@ -101,6 +101,7 @@ class Item(Base):
 
     observations: Mapped[list[Observation]] = relationship(back_populates="item", cascade="all, delete-orphan")
     price_points: Mapped[list[PricePoint]] = relationship(back_populates="item", cascade="all, delete-orphan")
+    deals: Mapped[list[Deal]] = relationship(back_populates="item", cascade="all, delete-orphan")
 
     @property
     def display_name(self) -> str:
@@ -161,6 +162,7 @@ class Run(Base):
     items_found: Mapped[int] = mapped_column(Integer, default=0)
     deal_count: Mapped[int] = mapped_column(Integer, default=0)
     web_lookups: Mapped[int] = mapped_column(Integer, default=0)  # searches and page reads by Claude
+    tokens: Mapped[int] = mapped_column(Integer, default=0)  # used on the plan, re-reads from the cache left out
     error: Mapped[str | None] = mapped_column(Text)
     plan_json: Mapped[str | None] = mapped_column(Text)  # what was planned (groups, domains, budgets)
     log_json: Mapped[str | None] = mapped_column(Text)  # queries, per-group errors, dropped offers
@@ -168,7 +170,6 @@ class Run(Base):
     observations: Mapped[list[Observation]] = relationship(back_populates="run", cascade="all, delete-orphan")
     price_points: Mapped[list[PricePoint]] = relationship(back_populates="run", cascade="all, delete-orphan")
     run_items: Mapped[list[RunItem]] = relationship(back_populates="run", cascade="all, delete-orphan")
-    report: Mapped[Report | None] = relationship(back_populates="run", uselist=False, cascade="all, delete-orphan")
 
     @property
     def duration_seconds(self) -> float | None:
@@ -216,14 +217,14 @@ class Observation(Base):
     valid_until: Mapped[date | None] = mapped_column(Date)
     confidence: Mapped[float] = mapped_column(Float, default=0.5)
     evidence: Mapped[str | None] = mapped_column(Text)
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)  # read on the shop's page, not in a search result
     observed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     # analysis (filled after the run's searches complete)
     baseline_price: Mapped[float | None] = mapped_column(Float)
     baseline_basis: Mapped[str | None] = mapped_column(String(10))  # "unit" | "pack"
-    discount_pct: Mapped[float | None] = mapped_column(Float)  # best of (vs baseline, vs list price)
+    discount_pct: Mapped[float | None] = mapped_column(Float)  # what it was judged by (pricing.assess_offer)
     under_target: Mapped[bool] = mapped_column(Boolean, default=False)
     is_deal: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    score: Mapped[float] = mapped_column(Float, default=0.0)
     reasons: Mapped[str | None] = mapped_column(Text)
 
     run: Mapped[Run] = relationship(back_populates="observations")
@@ -277,16 +278,45 @@ class PricePoint(Base):
         return self.min_unit_price if self.min_unit_price is not None else self.min_price
 
 
-class Report(Base):
-    __tablename__ = "reports"
+class Deal(Base):
+    """A find worth telling about, from the check that first saw it to what became of it.
+
+    At most one per item is live (`ended_at` empty). It is what Home shows, what Not now applies to, and, once
+    ended, the record of what was on offer and what you did with it."""
+
+    __tablename__ = "deals"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), unique=True)
-    markdown: Mapped[str] = mapped_column(Text)
-    html: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    item_id: Mapped[int] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="open", index=True)  # open | dismissed | bought
+    retailer_domain: Mapped[str] = mapped_column(String(200))
+    title: Mapped[str] = mapped_column(Text)
+    url: Mapped[str] = mapped_column(Text)
+    price: Mapped[float] = mapped_column(Float)
+    list_price: Mapped[float | None] = mapped_column(Float)
+    pack_quantity: Mapped[float | None] = mapped_column(Float)
+    unit: Mapped[str | None] = mapped_column(String(20))
+    unit_price: Mapped[float | None] = mapped_column(Float)
+    usual_price: Mapped[float | None] = mapped_column(Float)  # the item's normal price then, per unit when known
+    discount_pct: Mapped[float | None] = mapped_column(Float)
+    promo_text: Mapped[str | None] = mapped_column(Text)
+    valid_until: Mapped[date | None] = mapped_column(Date)
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)  # read on the shop's page, not in a search result
+    reason: Mapped[str | None] = mapped_column(Text)  # why it is a deal, in a sentence
+    passed_price: Mapped[float | None] = mapped_column(Float)  # back after Not now: what you passed on, comparable
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)  # when you said Not now or Bought it
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime)
 
-    run: Mapped[Run] = relationship(back_populates="report")
+    item: Mapped[Item] = relationship(back_populates="deals")
+
+    @property
+    def comparable_price(self) -> float:
+        return self.unit_price if self.unit_price is not None else self.price
+
+    def is_over(self, today: date) -> bool:
+        return self.ended_at is not None or (self.valid_until is not None and self.valid_until < today)
 
 
 class Setting(Base):

@@ -28,7 +28,7 @@ Followed ENDUR∆NCE's `docs/19-playbook-for-new-apps.md` and TOOL·E's latest s
 | Secrets typed by the owner on the Pi only | `deploy/dealwatch/make-env.sh` |
 | Data can be put back after a fix or an incident, by an agent too | `backup.py` (`restore`), `make pi-restore`, [recovery.md](recovery.md), D26 |
 | Daily scheduled jobs: the price check and the backup | `services/scheduler.py`, daily at 02:30 (D15, D28), backup at 03:00 |
-| The updates there: deals on the dashboard, a report per check, the tracker | Dashboard, Checks, Tracker pages; a Home Screen app (`manifest.webmanifest`, `sw.js`) |
+| The updates there: deals, checks and prices | Deals, History and the item pages (since R5); a Home Screen app (`manifest.webmanifest`, `sw.js`) |
 | Claude on the owner's plan, no API key, nothing billed | `services/claude.py`, [assistant.md](assistant.md), D17 to D19 |
 | Ask, by text or voice, with a photo | `/ask`, `services/ask.py`, `ask.md`, D22 |
 | Smart entry with photo, voice or text | Add item, "Say it or snap it", `services/extract.py`, D21 |
@@ -51,9 +51,9 @@ every secret; dates shown dd/mm/yyyy; no em-dashes in UI text or docs.
 
 | Asked | Where |
 |---|---|
-| A subtle sign the last check ran and went well | Home, the status line (`dashboard.html`) |
-| Alerts for new lower prices | Home, Deals (`queries.current_deals`) and Price drops (`insights.price_drops`) |
-| A place to look up what is being checked | Home, Watching (`planner.due_at`); Items with status chips; Checks |
+| A subtle sign the last check ran and went well | Deals, the status line (`home.html`) |
+| Alerts for new lower prices | Deals (`queries.live_deals`); price drops that are no deal went with R5 |
+| A place to look up what is being checked | List with status chips (`planner.due_at`); History, last checks |
 | Edit that looks like Add, less clutter, only what the search uses | `item_form` in `_macros.html`, `item_new.html`, `item_edit.html`, D27 |
 | Mobile friendly, subtle style and colour | `style.css`, the tab bar in `base.html`, D27 |
 
@@ -71,8 +71,29 @@ every secret; dates shown dd/mm/yyyy; no em-dashes in UI text or docs.
 | Nothing else sends Claude requests between 07:30 and the next check | Only the check is scheduled to reach Claude (`scheduler.py`), D28 |
 | Start and end of each check in the log | `runner._execute`, `runner._log_end` |
 | Status active or bought with bought_at, existing items active | `Item.status`, `Item.bought_at`, added by `db.init_db` |
-| One click, no confirmation, wherever items are listed | `bought_button` in `_macros.html` on Home and Items; both on the item page |
-| Bought items out of the checks, deals and reports | `Item.watched`, `queries.current_deals`, `insights.all_item_insights`, `report.build_report` |
+| One click, no confirmation, wherever items are listed | `bought_button` in `_macros.html` on Deals and List; both on the item page |
+| Bought items out of the checks, deals and reports | `Item.watched`, `queries.live_deals` |
 | Never deleted; Purchased folded away with the date and Undo | `items.html`, `undo_bought` in `items.apply_action` |
 | Mark as bought in mail digests | There are none (D23) |
 | Refills skip two months | Bought it, `bought_snooze_days` 60 |
+
+## R5. Practical: real deals only, and a way to put them away (25/12/2026)
+
+> "During the time it was running it wasn't very practical. It was showing deal it found but I wanted to be able to view
+> and dismiss the ones I am not interested at that moment and only pop up again if there was any chances. Also improved
+> over performance and token usage. Use our new design skills and guidelines add 3 different designs so I can choose
+> from. Keep a minimal history of deals and finding which can be used for future comparisons and perhaps some analysis
+> later. The app to be minimal and easy to use to just check daily or every now and then, So I want genuinely good deals
+> and to skip the ones not really interested at the moment. Also for future, possibility to integrate with other apps
+> like tool-e ( not now)"
+
+| Asked | Where |
+|---|---|
+| See deals and dismiss them for now | Deals, Not now; Undo and Bring back (`services/deals.py`), D29 |
+| Back only when something changed | 5% cheaper than what you passed at, or a new offer after it ended (`deals._settle`) |
+| Genuinely good deals only | `pricing.assess_offer`, a percentage per priority in Settings |
+| Performance and token usage | Fewer runs (`planner._batches`), shorter instructions (`search.py`), tokens per check in History |
+| Three designs to choose from | Previewed and turned down as a whole (26/12/2026), some parts are good; the look is the next step |
+| A minimal history for comparison and analysis | `Deal`, `PricePoint`, `Observation`; History and its CSV links |
+| Minimal, for a daily or occasional look | Four pages: Deals, List, Add, History |
+| Later: other apps such as TOOL·E | [roadmap.md](roadmap.md) |

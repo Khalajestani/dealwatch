@@ -1,8 +1,9 @@
-"""One price check: plan -> one Claude run per batch -> store offers -> assess deals -> record price points -> report.
+"""One price check: plan -> one Claude run per batch -> store offers -> settle deals -> record price points.
 
 Only one check can be active per process (`_run_lock`); the daily schedule and Run now both go through
-`execute_run`. Batches run one after another, so the Pi only ever runs one Claude Code for a check. Every step
-records what happened on the Run row, so the run page shows lookups and errors even when something failed half-way.
+`execute_run`. A check with nothing due leaves no trace. Batches run one after another, so the Pi only ever runs one
+Claude Code for a check. Every step records what happened on the Run row, so History shows lookups and errors even
+when something failed half-way.
 """
 
 from __future__ import annotations
@@ -18,11 +19,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..domains import domain_matches, domain_of_url, normalize_domain
-from ..models import Item, Observation, PricePoint, Report, Retailer, Run, RunItem, utcnow
+from ..formatting import local_time
+from ..models import Item, Observation, PricePoint, Retailer, Run, RunItem, utcnow
 from ..settings import Settings, get_settings
-from .planner import PlannedGroup, RunPlan, build_plan
-from .pricing import Baseline, assess_offer, baseline_for_item, summarize_offers, unit_price
-from .report import build_report, local_time, render_html
+from . import deals
+from .planner import PlannedGroup, build_plan
+from .pricing import summarize_offers, unit_price
 from .search import GroupSearchResult, SearchClient
 
 log = logging.getLogger(__name__)
@@ -44,8 +46,9 @@ def execute_run(
     trigger: str = "manual",
     force: bool = False,
     now: datetime | None = None,
-) -> int:
-    """Run the pipeline and return the Run id. Raises RunInProgress if another check is active."""
+) -> int | None:
+    """Run the pipeline and return the Run id, None when nothing was due. Raises RunInProgress if another check is
+    active."""
     if not _run_lock.acquire(blocking=False):
         raise RunInProgress("A price check is already in progress")
     try:
@@ -54,10 +57,13 @@ def execute_run(
         _run_lock.release()
 
 
-def _execute(session_factory, search_client, *, trigger, force, now) -> int:
+def _execute(session_factory, search_client, *, trigger, force, now) -> int | None:
     with session_factory() as session:
         settings = get_settings(session)
         plan = build_plan(session, settings, now=now, force=force)
+        if not plan.groups:
+            log.info("no price check (%s): %s", trigger, " ".join(plan.warnings))
+            return None
         run = Run(
             trigger=trigger,
             status="running",
@@ -99,9 +105,9 @@ def _execute(session_factory, search_client, *, trigger, force, now) -> int:
                 _persist_group(session, run_id, group, result, log_data, now)
         with session_factory() as session:
             run = session.get(Run, run_id)
-            _assess_run(session, run, settings)
+            deals.assess_run(session, run, settings)
             _record_price_points(session, run)
-            _finalize(session, run, plan, settings, log_data)
+            _finalize(session, run, log_data)
             _log_end(run, settings)
     except Exception as exc:
         log.exception("run %s failed", run_id)
@@ -146,6 +152,7 @@ def _persist_group(
     and not found when it finished without them."""
     run = session.get(Run, run_id)
     run.web_lookups += len(result.lookups)
+    run.tokens += result.tokens
     if result.lookups:
         log_data["lookups"][str(group.index)] = result.lookups
     if result.error:
@@ -199,6 +206,8 @@ def _persist_group(
                     valid_until=offer.valid_until_date,
                     confidence=offer.confidence,
                     evidence=(offer.evidence or "")[:1000] or None,
+                    # Only when the app saw the page being opened, whatever the model says.
+                    verified=offer.seen_on == "page" and result.opened(offer.url),
                     observed_at=now,
                 )
             )
@@ -219,40 +228,6 @@ def _persist_group(
     session.commit()
 
 
-def _assess_run(session: Session, run: Run, settings: Settings) -> None:
-    observations = list(session.scalars(select(Observation).where(Observation.run_id == run.id)))
-    baselines: dict[int, Baseline] = {}
-    items = {i.id: i for i in session.scalars(select(Item))}
-    for obs in observations:
-        item = items.get(obs.item_id)
-        if item is None:
-            continue
-        if obs.item_id not in baselines:
-            baselines[obs.item_id] = baseline_for_item(
-                session, obs.item_id, before=run.started_at, window_days=settings.baseline_window_days
-            )
-        baseline = baselines[obs.item_id]
-        assessment = assess_offer(
-            price=obs.price,
-            unit_price_value=obs.unit_price,
-            list_price=obs.list_price,
-            promo_type=obs.promo_type,
-            confidence=obs.confidence,
-            baseline=baseline,
-            item=item,
-            settings=settings,
-        )
-        obs.baseline_price = baseline.value
-        obs.baseline_basis = baseline.basis
-        obs.discount_pct = assessment.discount_pct
-        obs.under_target = assessment.under_target
-        obs.is_deal = assessment.is_deal
-        obs.score = assessment.score
-        obs.reasons = "; ".join(assessment.reasons) or None
-    run.deal_count = len({obs.item_id for obs in observations if obs.is_deal})
-    session.commit()
-
-
 def _record_price_points(session: Session, run: Run) -> None:
     """One PricePoint per item that had offers this run: the tracked time series."""
     by_item: dict[int, list[Observation]] = defaultdict(list)
@@ -265,7 +240,7 @@ def _record_price_points(session: Session, run: Run) -> None:
     session.commit()
 
 
-def _finalize(session: Session, run: Run, plan: RunPlan, settings: Settings, log_data: dict) -> None:
+def _finalize(session: Session, run: Run, log_data: dict) -> None:
     run.finished_at = utcnow()
     if run.groups_planned and run.groups_completed == 0:
         run.status = "failed"
@@ -275,6 +250,4 @@ def _finalize(session: Session, run: Run, plan: RunPlan, settings: Settings, log
     else:
         run.status = "success"
     run.log_json = json.dumps(log_data, ensure_ascii=False)
-    markdown = build_report(session, run, plan, settings)
-    session.add(Report(run_id=run.id, markdown=markdown, html=render_html(markdown)))
     session.commit()

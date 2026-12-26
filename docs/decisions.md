@@ -23,8 +23,9 @@ Grouping shares the instructions and lets one shop list fit every item in the ru
 
 ## D4. Deal means cheaper than its own history first (14/09/2026)
 
-Shop "van/voor" prices are marketing; the median of what we have seen over 90 days is the honest baseline. A first
-offer can only be judged by the shop's regular price, a target price or a clear promotion, and the report says so.
+How far under is decided per priority since D29. Shop "van/voor" prices are marketing; the median of what we have seen
+over 90 days is the honest baseline. A first offer can only be judged by the shop's regular price, a target price or a
+clear promotion, and the report says so.
 
 ## D5. Prices per unit (14/09/2026)
 
@@ -108,7 +109,7 @@ or a failed sign-in stops the run and the rest of that check (items stay due). O
 does this for the checks, the smart entry and Ask.
 
 Models are Claude Code's names on the plan: Sonnet by default for checks (reading prices off pages is worth it),
-Opus or Haiku in Settings. A run records its web lookups instead of tokens and dollars.
+Opus or Haiku in Settings. A run records its web lookups and, since D29, its tokens; no dollars.
 
 To change: if plan logins for the Agent SDK are ever closed, Claude stops and nothing is charged; the app keeps
 working without it.
@@ -159,7 +160,7 @@ cannot delete. A photo can go with a question, for example a shelf label to comp
   place to look, on the Home Screen. To bring one back: a step after `runner._finalize` and its secrets in
   `make-env.sh`.
 - The direct deal-source interface had no source; it is described on the roadmap instead.
-- Report files in `data/reports/` duplicated the database; `/runs/{id}/report.md` serves the same text.
+- Report files in `data/reports/` duplicated the database; the per-check report itself went with D29.
 - The JSON endpoints `/api/health`, `/api/runs/latest` and `/api/items/{id}/prices` had no user; `/healthz`
   replaces the first. CSV exports stay.
 
@@ -187,12 +188,13 @@ the usual cases. ENDUR∆NCE and TOOL·E work the same way.
 
 ## D27. A mobile-first redesign: a quiet status line, alerts, what is watched (16/10/2026)
 
-The owner found the dashboard and the overall UI hard to read on the phone (R3). Home is now one status line for the
-last check (a green dot when it went well, red with the reason when it failed, Check now beside it), then the alerts
-(deals, price drops), then Watching: the active items, the next to be checked first. The four stat tiles are gone;
-their numbers are in the Watching count and the status line. Lists are rows with a category tile instead of wide
-tables; tables stay only on the detail pages, where they scroll sideways. On a phone a bottom tab bar (Home, Items,
-Add, Ask, More) replaces the two rows of pills, and the CSV links moved from the footer to the Tracker page.
+Its home page and tab bar are replaced by D29. The owner found the dashboard and the overall UI hard to read on the
+phone (R3). Home is now one status line for the last check (a green dot when it went well, red with the reason when it
+failed, Check now beside it), then the alerts (deals, price drops), then Watching: the active items, the next to be
+checked first. The four stat tiles are gone; their numbers are in the Watching count and the status line. Lists are
+rows with a category tile instead of wide tables; tables stay only on the detail pages, where they scroll sideways. On
+a phone a bottom tab bar (Home, Items, Add, Ask, More) replaces the two rows of pills, and the CSV links moved from
+the footer to the Tracker page.
 
 - **Deals are each item's deal from its latest check**, not only the last check's: a daily check takes only the items
   that are due, so a one-item check emptied the dashboard while other deals were still on. Ended promotions are left
@@ -208,8 +210,8 @@ Add, Ask, More) replaces the two rows of pills, and the CSV links moved from the
   the surface so both themes read. Fields use 16 px text so the iPhone does not zoom in, and buttons are at least
   42 px high.
 
-To change: the parts are in `style.css` and `_macros.html`; the home page's choices are in `dashboard.html` and the
-`dashboard` route.
+To change: the parts are in `style.css` and `_macros.html`; the home page's choices are in `home.html` and the
+`home` route.
 
 ## D28. The check at 02:30; bought for good next to bought for now (17/10/2026)
 
@@ -227,3 +229,31 @@ To change: the parts are in `style.css` and `_macros.html`; the home page's choi
 - **No mail digest to put the action in**: there are none (D23). The lists on Home and Items carry it instead.
 
 To change: Settings for the start time and the snooze days, `REFILL_CATEGORIES` for which button a list shows.
+
+## D29. Fewer, real deals you can put away; fewer Claude runs; a small lasting record (25/12/2026)
+
+After seven weeks on the Pi the owner found it "not very practical" (R5). The record of those weeks: 53 checks, 38 of
+them with nothing due, 17 Claude runs for 19 item checks, and 7 "deals", of which 4 were above the item's usual price
+or nearly twice the cheapest offer of the same check and 1 was an unsure "vanaf" price. Replayed through the new rules,
+2 deals are left, both real, and the same 19 item checks take 10 Claude runs.
+
+- **A deal is well under the item's own usual price, or at the target.** How far depends on the priority: 10% for a
+  need, 20% stock up, 30% wishlist, each a setting. The shop's "van" price counts only while an item has fewer than 3
+  checks, then needs 25%, and never for an offer dearer than what was already seen. A promotion by itself is not a deal.
+- **One live deal per item, kept in its own table** (`services/deals.py`). Not now puts it away; it is back when it is
+  5% cheaper than what you passed at, or as a new offer after the old one ended (14 days, so that one missed search
+  does not bring it back). A deal used to be a flag on an offer, which has no memory of what the owner decided.
+- **Fewer runs, shorter instructions.** Small categories share a batch and items due within 2 days ride along; a check
+  with nothing due does nothing and leaves no row. The instruction text per run is a fifth shorter; Claude opens a page
+  only to confirm a likely deal, and an offer not confirmed that way says so on its card. Tokens are kept per check.
+- **Four pages instead of seven**: Deals, List, Add, History, with Ask, Shops and Settings under More. The Tracker, the
+  Checks pages, the report per check, the price drops, Watching on Home and the score are gone: the same facts are on
+  the item page and in History.
+- **What is kept for later**: price points, offers and deals, all with CSV exports. A deal row holds the offer, the
+  usual price of that moment and what the owner did, enough to ask later which deals were taken and what they saved.
+
+Considered and not done: checking items with a steady price less often. Supermarket promotions last a week, so the
+longer interval would miss exactly those.
+
+To change: the percentages in Settings; the rule in `pricing.assess_offer`; `QUIET` in `deals.py`; `RIDE_ALONG` in
+`planner.py`.

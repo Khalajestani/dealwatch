@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from statistics import mean, median
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..formatting import money, per_unit
 from ..models import Item, Observation, PricePoint
 from ..settings import Settings
 
-PRIORITY_BONUS = {"need": 10.0, "stock_up": 5.0, "wishlist": 0.0}
-MIN_CONFIDENCE_FOR_DEAL = 0.35
+MIN_CONFIDENCE = 0.5  # below this an offer is remembered but never called a deal
+SOLID_HISTORY = 3  # checks after which the item's own history alone decides
+THIN_HISTORY_PCT = 25.0  # until then the discount has to be this big, whatever the priority
 
 
 def unit_price(price: float | None, pack_quantity: float | None) -> float | None:
@@ -29,14 +31,9 @@ class Baseline:
     n: int = 0
     lowest: float | None = None
 
-    @property
-    def label(self) -> str:
-        if self.value is None:
-            return "no history yet"
-        kind = "per unit" if self.basis == "unit" else "per pack"
-        if self.n < 3:
-            return f"best price last seen {self.value:.2f} {kind}"
-        return f"median best price over {self.n} checks {self.value:.2f} {kind}"
+    def comparable(self, price: float, unit_price_value: float | None) -> float | None:
+        """The offer's price on the same footing as this one, None when it cannot be compared."""
+        return unit_price_value if self.basis == "unit" else price
 
 
 def baseline_for_item(session: Session, item_id: int, *, before: datetime, window_days: int) -> Baseline:
@@ -58,19 +55,18 @@ def baseline_for_item(session: Session, item_id: int, *, before: datetime, windo
     return Baseline()
 
 
+def deal_bar(item_priority: str, baseline: Baseline, settings: Settings) -> float:
+    """How far below normal (%) a price has to be: what the priority asks, and more while there is little history."""
+    bar = settings.discount_for(item_priority)
+    return bar if baseline.n >= SOLID_HISTORY else max(bar, THIN_HISTORY_PCT)
+
+
 @dataclass
 class Assessment:
-    discount_vs_baseline: float | None = None
-    discount_vs_list: float | None = None
+    discount_pct: float | None = None  # below the usual price, or below the shop's regular one without history
     under_target: bool = False
     is_deal: bool = False
-    score: float = 0.0
-    reasons: list[str] = field(default_factory=list)
-
-    @property
-    def discount_pct(self) -> float | None:
-        candidates = [d for d in (self.discount_vs_baseline, self.discount_vs_list) if d is not None]
-        return max(candidates) if candidates else None
+    reason: str = ""
 
 
 def assess_offer(
@@ -78,59 +74,54 @@ def assess_offer(
     price: float,
     unit_price_value: float | None,
     list_price: float | None,
-    promo_type: str,
     confidence: float,
     baseline: Baseline,
     item: Item,
     settings: Settings,
+    cheapest: float | None = None,
 ) -> Assessment:
+    """Is this offer worth telling about?
+
+    The item's own history decides. A shop's "van" price is easily inflated, so it only counts while there is little
+    history, and never for an offer that is dearer than what was seen before or than `cheapest`, the best comparable
+    price of the same check. At or under the owner's target is always worth telling."""
     result = Assessment()
+    currency = settings.currency
+    unit = item.unit if baseline.basis == "unit" else None
+    comparable = baseline.comparable(price, unit_price_value)
 
-    # 1. versus our own history (the most honest signal once it exists)
-    comparable = unit_price_value if baseline.basis == "unit" else price
     if baseline.value and comparable is not None:
-        result.discount_vs_baseline = round((baseline.value - comparable) / baseline.value * 100, 1)
-        if result.discount_vs_baseline >= settings.min_discount_pct:
-            result.reasons.append(f"{result.discount_vs_baseline:.0f}% below {baseline.label}")
-        elif result.discount_vs_baseline <= -settings.min_discount_pct:
-            result.reasons.append(f"{-result.discount_vs_baseline:.0f}% ABOVE {baseline.label}")
+        result.discount_pct = round((baseline.value - comparable) / baseline.value * 100, 1)
+        if result.discount_pct > 0:
+            result.reason = (
+                f"{result.discount_pct:.0f}% under its usual {per_unit(baseline.value, unit, currency)}"
+                f" ({baseline.n} check{'s' if baseline.n != 1 else ''})"
+            )
+            if baseline.lowest is not None and comparable < baseline.lowest:
+                result.reason += ", the lowest so far"
+    if baseline.n < SOLID_HISTORY and list_price and list_price > price:
+        footing = unit_price_value if unit_price_value is not None else price
+        seen = [p for p in (baseline.lowest, cheapest) if p is not None]
+        off_list = round((list_price - price) / list_price * 100, 1)
+        if all(footing <= p + 1e-9 for p in seen) and off_list > (result.discount_pct or 0):
+            result.discount_pct = off_list
+            result.reason = (
+                f"{off_list:.0f}% under the shop's regular {money(list_price, currency)}, little history yet"
+            )
 
-    # 2. versus the regular price shown by the shop
-    if list_price and list_price > price:
-        result.discount_vs_list = round((list_price - price) / list_price * 100, 1)
-        if result.discount_vs_list >= settings.min_discount_pct:
-            result.reasons.append(f"{result.discount_vs_list:.0f}% off the shop's regular price {list_price:.2f}")
-
-    # 3. versus the user's targets
-    if item.target_price is not None and price <= item.target_price:
-        result.under_target = True
-        result.reasons.append(f"at/below your target {item.target_price:.2f}")
     if (
         item.target_unit_price is not None
         and unit_price_value is not None
         and unit_price_value <= item.target_unit_price
     ):
         result.under_target = True
-        result.reasons.append(f"at/below your unit target {item.target_unit_price:.2f}/{item.unit or 'unit'}")
+        result.reason = f"At or under your target of {per_unit(item.target_unit_price, item.unit, currency)}"
+    if item.target_price is not None and price <= item.target_price:
+        result.under_target = True
+        result.reason = f"At or under your target of {money(item.target_price, currency)}"
 
-    promo = promo_type not in ("none", "")
-    best = result.discount_pct
-    threshold_hit = best is not None and best >= settings.min_discount_pct
-    promo_without_context = promo and baseline.value is None and result.discount_vs_list is None and confidence >= 0.6
-    if promo_without_context:
-        result.reasons.append(f"promotion ({promo_type}) - no price history yet to size it")
-
-    result.is_deal = result.under_target or threshold_hit or promo_without_context
-    if result.is_deal and confidence < MIN_CONFIDENCE_FOR_DEAL:
-        result.is_deal = False
-        result.reasons.append("ignored: confidence too low")
-
-    score = max(best or 0.0, 0.0)
-    score += 25.0 if result.under_target else 0.0
-    score += PRIORITY_BONUS.get(item.priority, 0.0)
-    score += 5.0 if promo else 0.0
-    score *= 0.5 + 0.5 * max(0.0, min(1.0, confidence))
-    result.score = round(score, 2)
+    big_enough = result.discount_pct is not None and result.discount_pct >= deal_bar(item.priority, baseline, settings)
+    result.is_deal = confidence >= MIN_CONFIDENCE and (result.under_target or big_enough)
     return result
 
 

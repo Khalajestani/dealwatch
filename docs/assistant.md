@@ -46,13 +46,13 @@ For the Mac (`make dev`), put `DEALWATCH_CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat...` 
 2. Ask: "What is on my list?" The answer names your items.
 3. Add item, Say it or snap it: "Page toilet paper 24 rolls, buy under 30 cents a roll". The review card shows
    the name, brand, unit roll and the target 0.30 per unit.
-4. Checks, Check prices now. After a few minutes the check shows offers and what Claude searched and read.
+4. Deals, Check now. After a few minutes History, Last checks shows what Claude found, searched and used.
 
 ## 5. What it sends and what it may do
 
 | | Model | Tools | Web |
 |---|---|---|---|
-| Price check, one run per batch of about 6 items | Settings (Sonnet by default) | `record_item`, one call per item | Searches and pages of the batch's shops only, at most the batch's budget (Settings, 10 by default) |
+| Price check, one run per batch of up to 6 items, none when nothing is due | Settings (Sonnet by default) | `record_item`, one call per item | Searches and pages of the batch's shops only, at most the batch's budget (Settings, 10 by default) |
 | Smart entry | Sonnet, low effort | none | Only the shop of a link in your words, at most 3 lookups |
 | Ask | Picker on the page, Haiku by default | read an item, latest deals, add, change, bought, already bought, undo, pause, resume, check next | none |
 

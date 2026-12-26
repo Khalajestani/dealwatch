@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% from "_macros.html" import tile, bought_button with context %}
+{% block head %}{% if run_active %}<meta http-equiv="refresh" content="20">{% endif %}{% endblock %}
+{% block content %}
+<h1 class="sr-only">Deals</h1>
+
+{# The last check, quietly: a dot, when it ran and when the next one has something to do. Only a failure stands out. #}
+<div class="statusline {{ 'running' if run_active else (last_run.status if last_run else '') }}">
+  <span class="what"><span class="dot {{ 'running' if run_active else (last_run.status if last_run else '') }}"></span><span>
+    {%- if run_active %}<strong>Checking prices now</strong>
+    {%- elif not last_run %}No price check yet
+    {%- elif last_run.status == 'failed' %}<strong>Last check failed</strong> · {{ last_run.started_at|friendly(tz, now) }}
+    {%- else %}<strong>Checked {{ last_run.started_at|friendly(tz, now) }}</strong>{% if last_run.status == 'partial' %} · {{ last_run.items_checked }} of {{ last_run.items_planned }} items, some were not reached{% endif %}{% endif -%}
+  </span></span>
+  {% if next_check and not run_active %}<span class="next">Next {{ next_check|friendly(tz, now) }}</span>{% endif %}
+  {% if not run_active %}
+  <form method="post" action="/runs/start" data-busy="Starting...">
+    <button class="small" type="submit" {% if not claude_ready or not watched_count %}disabled{% endif %}>{{ icon('refresh', 'sm') }} Check now</button>
+  </form>
+  {% endif %}
+  {% if last_run and last_run.status == 'failed' and last_run.error and not run_active %}<div class="err-text">{{ last_run.error }}</div>{% endif %}
+</div>
+
+{% if not claude_ready %}<div class="notice">{{ icon('alert') }}<div>Claude is not connected, so prices are not checked yet. The steps are in docs/assistant.md; everything else works without it.</div></div>{% endif %}
+{% if item_count and not enabled_retailers %}<div class="notice">{{ icon('alert') }}<div>No shop is enabled, so a check has nowhere to look. <a href="/retailers">Enable a few shops</a>.</div></div>{% endif %}
+
+{% if not item_count %}
+<div class="card empty">
+  {{ icon('tag') }}
+  <p><strong>Nothing on your list yet.</strong></p>
+  <p>Add what you buy often or want to buy at the right price. Dealwatch looks for you and only speaks up for a real deal.</p>
+  <div class="actions center spaced">
+    <a class="btn primary" href="/items/new">{{ icon('plus', 'sm') }} Add an item</a>
+    <form method="post" action="/seed-samples"><button type="submit">{{ icon('sparkles', 'sm') }} Try sample items</button></form>
+  </div>
+</div>
+{% else %}
+
+{% if deals %}
+<div class="deals">
+  {% for deal, item in deals %}
+  <article class="deal-card" id="deal-{{ deal.id }}">
+    <div class="deal-top">
+      {{ tile(item) }}
+      <div class="row-main">
+        <a href="/items/{{ item.id }}">{{ item.display_name }}</a>{% if last_complete and deal.first_seen_at == last_complete.started_at %} <span class="badge new">{{ 'back, cheaper' if deal.passed_price else 'new' }}</span>{% endif %}
+        <div class="row-sub">{{ deal.retailer_domain }}{% if deal.promo_text %} · {{ deal.promo_text }}{% endif %}{% if deal.valid_until %} · until {{ deal.valid_until.strftime('%d/%m') }}{% endif %}</div>
+      </div>
+      {% if deal.discount_pct and deal.discount_pct >= 1 %}<span class="deal-off">-{{ deal.discount_pct|round|int }}%</span>{% endif %}
+    </div>
+    <div class="deal-why">{{ deal.reason }}{% if deal.passed_price %}. You passed at {{ deal.passed_price|per_unit(deal.unit if deal.unit_price is not none else none, settings.currency) }}{% endif %}</div>
+    {% if not deal.verified %}<div class="deal-why">{{ icon('info', 'sm') }} Seen in a search result: check the price at the shop.</div>{% endif %}
+    <div class="deal-foot">
+      <div class="deal-price">
+        <span class="now">{{ deal.price|money(settings.currency) }}</span>
+        {% if deal.pack_quantity and deal.pack_quantity != 1 %}<span class="per">{{ deal.pack_quantity|pack(deal.unit) }} · {{ deal.unit_price|per_unit(deal.unit, settings.currency) }}</span>{% endif %}
+      </div>
+      <form method="post" action="/deals/{{ deal.id }}"><input type="hidden" name="action" value="dismiss"><button type="submit" class="small" title="Quiet until it gets cheaper or a new offer starts">Not now</button></form>
+      {{ bought_button(item, '/') }}
+      <a class="btn primary small" href="{{ deal.url }}" target="_blank" rel="noopener">Open {{ icon('external', 'sm') }}</a>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% elif last_complete %}
+<div class="hint">{{ icon('check-circle') }}<span>Nothing worth buying right now. {{ watched_count }} item{{ 's are' if watched_count != 1 else ' is' }} being watched; a real deal shows up here.</span></div>
+{% else %}
+<div class="hint">{{ icon('clock') }}<span>No finished price check yet. Deals show up here after the first ones.</span></div>
+{% endif %}
+
+{% if set_aside %}
+<details class="more-block">
+  <summary>Not now <span class="faint">{{ set_aside|length }}</span></summary>
+  <div class="list">
+    {% for deal, item in set_aside %}
+    <div class="row linked">
+      {{ tile(item) }}
+      <div class="row-main">
+        <a class="row-title row-link" href="/items/{{ item.id }}">{{ item.display_name }}</a>
+        <div class="row-sub">{{ deal.price|money(settings.currency) }} at {{ deal.retailer_domain }} · set aside {{ deal.decided_at|friendly(tz, now, false) }}</div>
+      </div>
+      <form method="post" action="/deals/{{ deal.id }}" class="row-action"><input type="hidden" name="action" value="restore"><button type="submit" class="small">Bring back</button></form>
+    </div>
+    {% endfor %}
+  </div>
+</details>
+{% endif %}
+{% endif %}
+{% endblock %}

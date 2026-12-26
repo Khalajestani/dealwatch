@@ -107,3 +107,24 @@ def test_a_failing_tool_is_told_to_the_model_not_raised():
     assert asyncio.run(handler({"n": 2}))["content"][0]["text"] == "4"
     bad = asyncio.run(handler({"n": "two"}))
     assert bad["is_error"] is True and bad["content"][0]["text"].startswith("Error:") and rolled_back == [True]
+
+
+def test_a_run_says_what_it_used_even_when_it_failed(claude_code):
+    message, used = result("done"), []
+    message.model_usage = {
+        "sonnet": {
+            "inputTokens": 100,
+            "cacheCreationInputTokens": 2000,
+            "cacheReadInputTokens": 9000,
+            "outputTokens": 50,
+        },
+        "haiku": {"inputTokens": 300, "outputTokens": 20},
+    }
+    claude_code(message)
+    ask(on_usage=used.append)
+    failed = result(None, subtype="error_max_turns")
+    failed.usage = {"input_tokens": 7, "output_tokens": 3}
+    claude_code(failed)
+    with pytest.raises(Unavailable, match=TOO_MANY_STEPS[:20]):
+        ask(on_usage=used.append)
+    assert used == [2470, 10], "every model, without what was only read again from the cache"
