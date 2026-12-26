@@ -12,7 +12,7 @@ agent to change. uv pins Python 3.12.
 
 Retailer sites (bol, AH, Kruidvat) have bot protection and change their layout; scraping is fragile and against most
 terms of use. Claude's web search returns current results with URLs, and an allowlist of domains maps one to one
-onto the Retailers page. Trade-off: prices come from search results and pages the model reads, so every offer
+onto the Shops page. Trade-off: prices come from search results and pages the model reads, so every offer
 carries evidence and a confidence, and only the price history makes them trustworthy. Structured shop sources are
 on the roadmap. Since D17 the search is Claude Code's own, held to the shops by the app (D19).
 
@@ -24,8 +24,8 @@ Grouping shares the instructions and lets one shop list fit every item in the ru
 ## D4. Deal means cheaper than its own history first (14/09/2026)
 
 How far under is decided per priority since D29. Shop "van/voor" prices are marketing; the median of what we have seen
-over 90 days is the honest baseline. A first offer can only be judged by the shop's regular price, a target price or a
-clear promotion, and the report says so.
+over 90 days is the honest baseline. A first offer can only be judged by the shop's regular price or a target price, and
+its card says so.
 
 ## D5. Prices per unit (14/09/2026)
 

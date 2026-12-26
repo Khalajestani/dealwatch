@@ -87,9 +87,6 @@ code { background: var(--accent-soft); padding: 1px 5px; border-radius: 5px; fon
 
 /* ---------- cards, sections, lists ---------- */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px 18px; margin-bottom: 14px; }
-.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 26px 0 10px; }
-.section-head h2 { margin: 0; }
-.section-head a { font-size: 14px; font-weight: 500; white-space: nowrap; }
 .count { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: 12px; font-weight: 700; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .page-head h1 { margin: 0; }
@@ -186,7 +183,7 @@ tr.deal td { background: color-mix(in srgb, var(--deal-soft) 70%, transparent); 
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.5;
          background: var(--raised); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .badge .ic { width: 12px; height: 12px; }
-.badge.ok, .badge.enabled, .badge.success, .badge.found { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+.badge.ok, .badge.enabled { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
 .badge.due { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; }
 .badge.warn, .badge.disabled, .badge.partial, .badge.snoozed { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .badge.running { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; }
@@ -361,8 +358,8 @@ section.form-section:first-of-type { border-top: 0; padding-top: 2px; }
 .chart-card .viz { margin: 0 0 8px; }
 
 /* ---------- small helpers (no inline styles: tidy, and the content security policy is strict) ---------- */
-.flush { margin-top: 0; } .spaced { margin-top: 14px; } .flash-in { margin: 8px 0 0; }
-.inline-form { display: inline; } .narrow { max-width: 420px; margin: 32px auto; }
+.flush { margin-top: 0; } .spaced { margin-top: 14px; }
+.narrow { max-width: 420px; margin: 32px auto; }
 
 /* ---------- talk box: type, talk or add a photo ---------- */
 .talk { margin-bottom: 12px; }

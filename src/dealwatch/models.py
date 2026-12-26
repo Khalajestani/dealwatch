@@ -273,10 +273,6 @@ class PricePoint(Base):
     item: Mapped[Item] = relationship(back_populates="price_points")
     run: Mapped[Run] = relationship(back_populates="price_points")
 
-    @property
-    def comparable_min(self) -> float:
-        return self.min_unit_price if self.min_unit_price is not None else self.min_price
-
 
 class Deal(Base):
     """A find worth telling about, from the check that first saw it to what became of it.

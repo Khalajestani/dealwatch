@@ -132,4 +132,4 @@ def test_no_enabled_retailers_warns(session_factory):
             r.status = "disabled"
         s.commit()
         plan = build_plan(s, Settings(), now=NOW)
-    assert not plan.groups and any("No enabled retailers" in w for w in plan.warnings)
+    assert not plan.groups and any("No shop is enabled" in w for w in plan.warnings)

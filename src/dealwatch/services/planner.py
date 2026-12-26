@@ -185,7 +185,7 @@ def build_plan(session: Session, settings: Settings, *, now: datetime, force: bo
         return plan
     if settings.search_mode == "allowlist" and not enabled:
         plan.warnings.append(
-            "No enabled retailers - enable at least one on the Retailers page, or switch search mode to 'open'."
+            "No shop is enabled: enable at least one on the Shops page, or switch search mode to 'open'."
         )
         return plan
 
