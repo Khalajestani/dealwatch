@@ -61,7 +61,7 @@ to the model: a search is always pinned to the allowed shops, a page from anothe
 runs once the budget is used. Offers from other sites are dropped again when stored.
 
 Ask sends the instructions (`src/dealwatch/services/ask.md`), today's date, one compact line per item (name,
-priority, targets, status, the best offer of its latest check) and the last 20 turns. A photo added on Ask or in
+priority, targets, status, its best offer and when that was seen) and the last 20 turns. A photo added on Ask or in
 the smart entry is shrunk to 1568 px and sent with the words; on Ask it is not kept, in the smart entry it is kept
 with the item only when you press Add item. Speech is turned into text in the browser; only text is sent.
 

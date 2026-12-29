@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Item, Retailer
+from ..models import DEFAULT_UNIT, Item, Retailer
 from ..settings import Settings
 from .pricing import Baseline, baseline_for_item, deal_bar
 
@@ -50,7 +50,7 @@ class PlannedItem:
             "name": self.name,
             "brand": self.brand,
             "hints": self.search_hints,
-            "unit": self.unit or "piece",
+            "unit": self.unit or DEFAULT_UNIT,
             "bulk_ok": self.bulk_ok,
             "usual_price": self.baseline,
             "good_price": self.good_price,
@@ -227,7 +227,7 @@ def build_plan(session: Session, settings: Settings, *, now: datetime, force: bo
                 items=[
                     _to_planned_item(
                         i,
-                        baseline_for_item(session, i.id, before=now, window_days=settings.baseline_window_days),
+                        baseline_for_item(session, i, before=now, window_days=settings.baseline_window_days),
                         settings,
                     )
                     for i in batch

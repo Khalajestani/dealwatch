@@ -1,10 +1,14 @@
 """The daily check starts at one time from Settings (02:30), on the local clock of the Settings time zone."""
 
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from conftest import FakeSearchClient
+from sqlalchemy import select
 
+from dealwatch.models import Run, utcnow
 from dealwatch.services.scheduler import BACKUP_JOB, CHECK_JOB, RunScheduler, check_trigger
 from dealwatch.settings import Settings, save_settings, validate_setting
 
@@ -50,5 +54,32 @@ def test_only_the_check_and_the_backup_are_scheduled(session_factory, env):
         scheduler.reload()  # what saving the settings page does
         at = scheduler.next_run_time().astimezone(AMSTERDAM)
         assert (at.hour, at.minute) == (3, 45)
+    finally:
+        scheduler.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("last_check", "caught_up"),
+    [(timedelta(days=1), True), (timedelta(minutes=9), False)],
+    ids=["down at the start time", "it had started"],
+)
+def test_a_check_missed_while_the_app_was_down_runs_when_it_is_back(session_factory, env, last_check, caught_up):
+    ten_minutes_ago = datetime.now(AMSTERDAM) - timedelta(minutes=10)
+    with session_factory() as s:
+        assert save_settings(s, {"schedule_time": f"{ten_minutes_ago:%H:%M}"}) == []
+        s.add(Run(started_at=utcnow() - last_check, status="failed", items_planned=1))
+        s.commit()
+    scheduler = RunScheduler(session_factory, lambda: FakeSearchClient(), env)
+    scheduler.start()
+    try:
+        assert scheduler._scheduler.get_job(BACKUP_JOB).misfire_grace_time == 3600, "a busy Pi may start it late"
+        for _ in range(50 if caught_up else 5):
+            with session_factory() as s:
+                done = s.scalars(select(Run).where(Run.trigger == "schedule", Run.status == "success")).all()
+            if done:
+                break
+            time.sleep(0.1)
+        assert len(done) == caught_up
+        assert scheduler.next_run_time() > datetime.now(UTC), "and tomorrow as always"
     finally:
         scheduler.shutdown()

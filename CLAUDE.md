@@ -49,9 +49,9 @@ judged against each item's own price history, are shown. Not now puts one away u
 | Which items are checked and how they are batched | `services/planner.py` (`is_due`, `build_plan`) |
 | The Claude run for a batch, its instructions and `record_item` | `services/search.py` |
 | Plan-only run, web policy hook, errors as sentences | `services/claude.py` |
-| What counts as a deal | `services/pricing.py` (`assess_offer`, `deal_bar`, `baseline_for_item`) |
-| Not now, back again, bought, ended | `services/deals.py` (`_settle`, `dismiss`, `restore`), D29 |
-| A check from plan to deals, domain filter, stopping on the limit | `services/runner.py` |
+| What counts as a deal, and in the usual price | `services/pricing.py` (`assess_offer`, `deal_bar`, `baseline_for_item`, `record_price_points`), D31 |
+| Not now, back again, bought, ended | `services/deals.py` (`_settle`, `dismiss`, `restore`), D29, D31 |
+| A check from plan to deals, domain filter, stopping on the limit, cut off by a restart | `services/runner.py` |
 | Smart entry | `services/extract.py`, `templates/item_new.html`, `item_review.html` |
 | Today (home) and Past | `today.html`, `past.html`, `insights.deal_cards`, `insights.look_back`, `queries.live_deals`, `queries.past_deals` |
 | The look (Sea) and its tokens | `docs/design-style.md`, `style.css`, D30 |
@@ -70,10 +70,15 @@ judged against each item's own price history, are shown. Not now puts one away u
 
 - Only one check per process (`runner._run_lock`); batches run one after another (memory on the Pi).
 - `CannotRun` (plan limit or failed sign-in) stops the rest of a check; other `Unavailable` errors fail one batch.
-- Whatever `record_item` stored is kept when a batch is cut short; only unrecorded items become errors.
+- Whatever `record_item` stored is kept when a batch is cut short; only unrecorded items become errors. A check cut off by
+  a restart is settled at the next start (`close_interrupted`), never run again.
+- An offer under `MIN_CONFIDENCE` is stored and shown as unsure but counts nowhere: no deal, no price point.
+- Compare per unit with per unit and per pack with per pack: `Observation.rank` to sort offers, `PricePoint.per_unit(unit)`
+  and `Baseline.basis` for history. Packs are stored in the item's unit (`quantity_in`), pieces when it has none.
 - The planner's `DUE_SLACK` (12h) makes items due slightly early so a fixed daily schedule does not skip a day.
 - Price points have `observed_at = run.started_at`; baselines use points strictly before the check. Tests pass
   explicit `now=` values to simulate weeks passing.
 - Claude Code's models are named `haiku`, `sonnet`, `opus`; the Settings choices and the Ask picker use these.
-- The container's clock is UTC; anything shown or named by date uses the time zone from Settings.
+- The container's clock is UTC; anything shown or named by date, and any date an offer is held against, uses the time zone
+  from Settings (`formatting.local`).
 - Uploaded photos live in `data/uploads/<uuid>.jpg` (shrunk JPEG); `image_path` is checked against that pattern.

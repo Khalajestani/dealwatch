@@ -6,14 +6,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .. import backup
 from ..config import Env
+from ..models import Run
 from ..settings import Settings, get_settings
 from .runner import RunInProgress, execute_run
 from .search import SearchClient
@@ -21,6 +23,8 @@ from .search import SearchClient
 log = logging.getLogger(__name__)
 CHECK_JOB = "price-check"
 BACKUP_JOB = "nightly-backup"
+# How late a job may still start. Without it APScheduler skips one that is more than a second late, on a busy Pi too.
+GRACE = timedelta(hours=1)
 BACKUP_HOUR = 3  # after the 02:30 check has usually finished, before the Pi's own updates and reboot at 04:30
 
 
@@ -40,25 +44,28 @@ class RunScheduler:
         self._scheduler = BackgroundScheduler()
 
     def start(self) -> None:
+        """Start both jobs. A check missed in the last hour (a deploy, a power cut) runs at once; the scheduler keeps
+        nothing on disk, so it does not know. Not one that had started: if that is what brought the app down, it would
+        come back again and again."""
+        with self._session_factory() as session:
+            last = session.scalar(select(func.max(Run.started_at)))
         self._scheduler.start()
-        self.reload()
+        since = datetime.now(UTC) - GRACE
+        self.reload(since=max(since, last.replace(tzinfo=UTC)) if last else since)
 
     def shutdown(self) -> None:
         if self._scheduler.running:
             self._scheduler.shutdown(wait=False)
 
-    def reload(self) -> None:
-        """Re-read the schedule (called after the settings page is saved)."""
+    def reload(self, since: datetime | None = None) -> None:
+        """Re-read the schedule (called after the settings page is saved). The first check is the one after `since`,
+        else after now."""
         if not self._scheduler.running:
             return
         with self._session_factory() as session:
             settings = get_settings(session)
-        self._scheduler.add_job(
-            self._backup,
-            CronTrigger(hour=BACKUP_HOUR, timezone=settings.timezone),
-            id=BACKUP_JOB,
-            replace_existing=True,
-        )
+        now = datetime.now(UTC)
+        self._add(BACKUP_JOB, self._backup, CronTrigger(hour=BACKUP_HOUR, timezone=settings.timezone), now)
         if self._scheduler.get_job(CHECK_JOB):
             self._scheduler.remove_job(CHECK_JOB)
         if not settings.schedule_enabled:
@@ -69,13 +76,20 @@ class RunScheduler:
         except (ValueError, TypeError) as exc:
             log.error("invalid start time '%s': %s", settings.schedule_time, exc)
             return
-        # misfire_grace_time: a check missed while the app was down (a deploy, a power cut) runs when it is back within
-        # the hour.
-        self._scheduler.add_job(
-            self._check, trigger, id=CHECK_JOB, replace_existing=True, coalesce=True, misfire_grace_time=3600
-        )
+        self._add(CHECK_JOB, self._check, trigger, since or now)
         log.info(
             "price check: daily at %s (%s), next at %s", settings.schedule_time, settings.timezone, self.next_run_time()
+        )
+
+    def _add(self, name: str, job: Callable[[], None], trigger: CronTrigger, since: datetime) -> None:
+        self._scheduler.add_job(
+            job,
+            trigger,
+            id=name,
+            replace_existing=True,
+            coalesce=True,
+            misfire_grace_time=int(GRACE.total_seconds()),
+            next_run_time=trigger.get_next_fire_time(None, since),
         )
 
     def next_run_time(self) -> datetime | None:

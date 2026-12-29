@@ -16,15 +16,18 @@
     form.addEventListener("submit", (e) => { if (!confirm(form.dataset.confirm)) e.preventDefault(); }));
 
   // Forms that wait for Claude: say so, and do not send twice.
-  document.querySelectorAll("form[data-busy]").forEach((form) =>
-    form.addEventListener("submit", () => {
-      if (form.classList.contains("busy")) return;
+  document.querySelectorAll("form[data-busy]").forEach((form) => {
+    form.addEventListener("submit", (e) => {
+      if (form.classList.contains("busy")) { e.preventDefault(); return; }
       form.classList.add("busy");
       const note = document.createElement("span");
       note.className = "busy-note";
       note.textContent = form.dataset.busy;
       form.querySelector("button[type=submit]")?.after(note);
-    }));
+    });
+    // Back on a page the browser kept as it was: the form can be used again.
+    addEventListener("pageshow", (e) => { if (e.persisted) { form.classList.remove("busy"); form.querySelector(".busy-note")?.remove(); } });
+  });
 
   // Say it or fill in the form (add item page).
   const tabs = document.querySelectorAll("a[data-tab]");

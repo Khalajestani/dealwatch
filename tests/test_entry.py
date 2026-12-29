@@ -42,6 +42,18 @@ def test_prepare_image_shrinks_to_jpeg():
         prepare_image(b"not an image")
 
 
+def test_a_phone_photo_is_turned_upright_and_a_picture_too_big_to_open_is_refused(monkeypatch):
+    turned = Image.Exif()
+    turned[0x0112] = 6  # held upright: phones store the photo on its side and say so
+    buffer = io.BytesIO()
+    Image.new("RGB", (4000, 3000), "orange").save(buffer, "JPEG", exif=turned)
+    with Image.open(io.BytesIO(prepare_image(buffer.getvalue()))) as img:
+        assert img.size == (1176, 1568)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+    with pytest.raises(ValueError, match="not a photo"):
+        prepare_image(make_image())
+
+
 PAYLOAD = {
     "name": "Toilet paper",
     "brand": "Page",

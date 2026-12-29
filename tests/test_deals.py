@@ -31,7 +31,7 @@ class Shop:
 
     def search_group(self, group, settings, today):
         [item] = group.items
-        offers = [Offer(retailer_domain="ah.nl", title="Page", url="https://www.ah.nl/1", **self.offer)]
+        offers = [Offer(**{"retailer_domain": "ah.nl", "title": "Page", "url": "https://www.ah.nl/1", **self.offer})]
         result = GroupSearchResult(group.index, "x", tokens=900, lookups=["page: https://www.ah.nl/1"])
         result.results = [ItemResult(item_id=item.id, offers=offers if self.offer["price"] else [])]
         return result
@@ -101,6 +101,68 @@ def test_not_now_ends_with_the_offer_and_a_new_one_is_news(shop, monkeypatch):
     assert new.passed_price is None
 
 
+def test_not_now_stays_quiet_for_an_offer_that_ran_on_and_was_missed_once(shop, monkeypatch):
+    shop.check(5.0)
+    shop.dismiss(monkeypatch)
+    assert shop.check(5.0) == [] and shop.check(5.0) == []
+    shop.check(8.0)  # three weeks after Not now it drops out of one check
+    assert shop.check(5.0) == [], "still the same offer: gone for a week, not for two"
+    shop.check(8.0)
+    shop.check(8.0)
+    assert len(shop.check(5.0)) == 1, "gone for two weeks: a new one"
+
+
+def test_an_offer_ends_on_its_date_not_when_a_check_notices(shop, monkeypatch):
+    until = (shop.at + timedelta(days=3)).date()
+    shop.check(5.0, days=1, valid_until=until.isoformat())
+    shop.dismiss(monkeypatch)
+    [new] = shop.check(5.0, days=20)
+    with shop.factory() as s:
+        [(old, _)] = past_deals(s, shop.at.date())
+        assert old.ended_at == datetime(until.year, until.month, until.day) + timedelta(days=1) and new.id != old.id
+
+
+def test_the_last_day_of_an_offer_is_the_one_on_the_calendar_here(shop):
+    until = (shop.at + timedelta(days=3)).date()
+    shop.check(5.0, days=1, valid_until=until.isoformat())
+    evening = datetime(until.year, until.month, until.day, 21, 30)  # 23:30 in Amsterdam
+    with shop.factory() as s:
+        assert len(live_deals(s, evening)) == 1
+        assert live_deals(s, evening + timedelta(hours=1)) == [], "00:30 the next day there, though not yet in UTC"
+
+
+def test_bring_back_shows_the_offer_as_it_is_now_not_as_you_passed_it(shop, monkeypatch):
+    shop.check(5.0)
+    shop.dismiss(monkeypatch)
+    until = (shop.at + timedelta(days=12)).date()
+    assert shop.check(5.1, url="https://www.jumbo.com/1", valid_until=until.isoformat()) == []
+    monkeypatch.setattr(deals, "utcnow", lambda: shop.at)
+    with shop.factory() as s:
+        [(deal, _)] = live_deals(s, shop.at, "dismissed")
+        assert deal.price == 5.0, "what a later price is held against"
+        deals.restore(s, deal)
+    [back] = shop.open()
+    assert (back.id, back.price, back.retailer_domain, back.valid_until) == (deal.id, 5.1, "jumbo.com", until)
+    assert back.url == "https://www.jumbo.com/1"
+
+
+def test_a_price_that_creeps_down_still_comes_back(shop, monkeypatch):
+    shop.check(5.0)
+    shop.dismiss(monkeypatch)
+    assert shop.check(4.9) == [] and shop.check(4.8) == [], "each step is small"
+    [back] = shop.check(4.7)
+    assert back.passed_price == 0.625, "6% under what you passed at"
+
+
+def test_another_unit_is_not_a_cheaper_price(shop, monkeypatch):
+    shop.check(5.0)
+    shop.dismiss(monkeypatch)
+    with shop.factory() as s:
+        s.scalar(select(Item).where(Item.name == "Kitchen towels")).unit = "m"
+        s.commit()
+    assert shop.check(5.0, pack_quantity=100, unit="m") == [], "0.05 per metre is not 92% under 0.63 per roll"
+
+
 def test_bring_back_and_what_cannot_be_decided_twice(shop, monkeypatch):
     shop.check(5.0)
     shop.dismiss(monkeypatch)
@@ -138,6 +200,36 @@ def test_buying_closes_the_deal_and_undo_opens_it(shop, monkeypatch, action):
         apply_action(s, item, "undo_bought", Settings())
         assert item.watched and item.snooze_until is None
     assert len(shop.open()) == 1
+
+
+def test_bought_while_a_check_runs_stays_bought(shop, monkeypatch):
+    shop.check(5.0)
+    search = shop.search_group
+
+    def buying_meanwhile(group, settings, today):
+        monkeypatch.setattr("dealwatch.items.utcnow", lambda: shop.at + timedelta(minutes=1))
+        with shop.factory() as s:
+            apply_action(s, s.scalar(select(Item).where(Item.name == "Kitchen towels")), "bought", Settings())
+        return search(group, settings, today)
+
+    monkeypatch.setattr(shop, "search_group", buying_meanwhile)
+    shop.check(5.0)
+    with shop.factory() as s:
+        assert [d.status for d in s.scalars(select(Deal))] == ["bought"], "the same offer is not a deal you missed"
+
+
+def test_buying_what_you_had_set_aside_is_not_that_deal(shop, monkeypatch):
+    monkeypatch.setattr("dealwatch.items.utcnow", lambda: shop.at)
+    shop.check(5.0)
+    shop.dismiss(monkeypatch)
+    with shop.factory() as s:
+        item = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        apply_action(s, item, "already_bought", Settings())
+        [(deal, _)] = past_deals(s, shop.at.date())
+        assert deal.status == "dismissed" and deal.ended_at == shop.at, "it is over, and nothing was saved on it"
+        apply_action(s, item, "undo_bought", Settings())
+        assert [d.id for d, _ in live_deals(s, shop.at, "dismissed")] == [deal.id], "set aside again"
+        assert item.last_bought_at is None
 
 
 def test_an_item_a_check_did_not_reach_keeps_its_deal(shop):
@@ -179,6 +271,14 @@ def test_an_older_database_gets_its_deals_from_its_history_once(tmp_path):
                     **same,
                 )
             )  # fmt: skip
+        first = s.scalars(select(Run).order_by(Run.started_at)).first()  # with a price Claude was not sure of
+        s.add(
+            Observation(
+                run_id=first.id, item_id=1, retailer_domain="bol.com", title="t", url="u", price=0.17, unit_price=0.17,
+                unit="piece", confidence=0.3, observed_at=first.started_at,
+            )
+        )  # fmt: skip
+        s.scalars(select(PricePoint).where(PricePoint.run_id == first.id)).one().min_unit_price = 0.17
         s.commit()
     with engine.begin() as conn:  # as it was before deals had a table
         conn.execute(text("DROP TABLE deals"))
@@ -191,6 +291,7 @@ def test_an_older_database_gets_its_deals_from_its_history_once(tmp_path):
         with factory() as s:
             [deal] = s.scalars(select(Deal))
             assert deal.price == 2.13 and deal.status == "bought" and deal.first_seen_at.date() == date(2026, 10, 19)
+            assert min(p.min_unit_price for p in s.scalars(select(PricePoint))) == 2.13, "without the misread 0.17"
             assert len(s.scalars(select(Run)).all()) == 6, "checks with nothing to do are gone"
     with engine.connect() as conn:
         tables = set(conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'table'")).scalars())

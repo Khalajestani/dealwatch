@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator
 
 from ..domains import domain_of_url, is_valid_domain, normalize_domain
-from ..models import PROMO_TYPES
+from ..models import PROMO_TYPES, UNITS
 from ..settings import Settings
 from .claude import CannotRun, Claude, Unavailable, WebPolicy
 from .planner import PlannedGroup
@@ -64,7 +64,7 @@ class Offer(BaseModel):
     currency: str = "EUR"
     list_price: float | None = Field(None, description="Regular price, when a discount is shown")
     pack_quantity: float | None = Field(None, description="Number of the item's unit in the pack")
-    unit: str | None = None
+    unit: str | None = Field(None, description="The item's unit, the one pack_quantity counts")
     promo_type: str = Field("none", description=", ".join(PROMO_TYPES))
     promo_text: str | None = None
     valid_until: str | None = Field(None, description="YYYY-MM-DD or null")
@@ -92,6 +92,14 @@ class Offer(BaseModel):
     @classmethod
     def _norm_currency(cls, value: str) -> str:
         return (value or "EUR").strip().upper()[:10] or "EUR"
+
+    @field_validator("unit")
+    @classmethod
+    def _known_unit(cls, value: str | None) -> str | None:
+        value = (value or "").strip().lower() or None
+        if value and value not in UNITS:
+            raise ValueError(f"use the item's unit, one of {', '.join(UNITS)}")
+        return value
 
     @field_validator("promo_type")
     @classmethod
@@ -189,6 +197,12 @@ class ClaudeSearchClient:
             """
             if item_id not in ids:
                 raise ValueError(f"item {item_id} is not in this batch; use one of {sorted(ids)}")
+            for offer in offers or []:
+                if offer.valid_until_date and offer.valid_until_date < today:
+                    raise ValueError(
+                        f"valid_until {offer.valid_until} is before today ({today}): leave out an offer that has ended, "
+                        "or correct its date"
+                    )
             recorded[item_id] = ItemResult(item_id=item_id, status=status, note=note, offers=offers or [])
             left = sorted(ids - recorded.keys())
             return f"Recorded item {item_id}. " + (f"Still to record: {left}." if left else "All recorded; finish now.")

@@ -1,11 +1,12 @@
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
+import pytest
 from conftest import FakeSearchClient
 from sqlalchemy import select
 
-from dealwatch.models import Item, Observation, Retailer, Run, RunItem
-from dealwatch.services.runner import execute_run
+from dealwatch.models import Deal, Item, Observation, Retailer, Run, RunItem
+from dealwatch.services.runner import close_interrupted, execute_run
 from dealwatch.services.search import GroupSearchResult, ItemResult, Offer
 from dealwatch.settings import save_settings
 
@@ -94,6 +95,44 @@ def test_a_batch_cut_short_keeps_what_it_recorded(session_factory):
         assert s.scalar(select(Observation).where(Observation.run_id == run_id)).retailer_domain == "ah.nl"
 
 
+class _PowerCut(BaseException):
+    """Not an error the app could catch: the process is gone."""
+
+
+class _CutOff(FakeSearchClient):
+    def search_group(self, group, settings, today):
+        if group.index == 2:
+            raise _PowerCut
+        return super().search_group(group, settings, today)
+
+
+def test_what_a_check_found_before_a_restart_counts(session_factory):
+    execute_run(session_factory, FakeSearchClient(seed=1), now=NOW)
+    later = NOW + timedelta(days=30)
+    with pytest.raises(_PowerCut):
+        execute_run(session_factory, _CutOff(seed=2), now=later)
+
+    def record(s) -> tuple:
+        run = s.scalars(select(Run).order_by(Run.id.desc())).first()
+        points = [(p.item_id, p.min_price) for p in run.price_points]
+        return run, points, [(d.item_id, d.price) for d in s.scalars(select(Deal).where(Deal.last_seen_at == later))]
+
+    with session_factory() as s:
+        run, points, found = record(s)
+        assert run.status == "running" and run.items_checked == 6 and not points and not found
+    kept = None
+    for _ in range(2):  # and the next start leaves it as it is
+        with session_factory() as s:
+            close_interrupted(s)
+            run, points, found = record(s)
+            assert (run.status, run.error) == ("partial", "interrupted by a restart") and run.finished_at
+            assert points and found and run.deal_count == len(found)
+            assert kept in (None, (points, found))
+            kept = (points, found)
+            missed = [i for i in s.scalars(select(Item)) if i.last_checked_at != later]
+            assert len(missed) == 2, "the batch it did not reach stays due"
+
+
 class _LeakyClient:
     """Returns offers from domains outside the allowlist or blocked: the runner must drop them."""
 
@@ -156,6 +195,39 @@ def test_offers_outside_allowlist_are_dropped(session_factory):
         )
         not_found = list(s.scalars(select(RunItem).where(RunItem.run_id == run_id, RunItem.status == "not_found")))
         assert not_found and all(ri.note in ("skip", None) for ri in not_found)  # None: every offer was dropped
+
+
+class _OddUnits:
+    """The same shampoo by the litre, by the millilitre and by the bottle."""
+
+    def __init__(self):
+        self.today = None
+
+    def search_group(self, group, settings, today):
+        self.today = today
+        result = GroupSearchResult(group.index, "x")
+        for item in group.items:
+            packs = (
+                [("ah.nl", 0.5, "l"), ("jumbo.com", 300, "ml"), ("bol.com", 2, "piece")] if item.unit == "ml" else []
+            )
+            offers = [
+                Offer(retailer_domain=d, title="x", url=f"https://{d}/1", price=6.0, pack_quantity=n, unit=u, confidence=0.9)
+                for d, n, u in packs
+            ]  # fmt: skip
+            result.results.append(ItemResult(item_id=item.id, offers=offers))
+        return result
+
+
+def test_offers_are_stored_in_the_items_unit_or_without_a_unit_price(session_factory):
+    client = _OddUnits()
+    execute_run(session_factory, client, now=datetime(2026, 9, 14, 22, 30))
+    assert client.today == date(2026, 9, 15), "half past midnight in Amsterdam: the bonus week of today"
+    with session_factory() as s:
+        found = {o.retailer_domain: o for o in s.scalars(select(Observation).join(Item).where(Item.unit == "ml"))}
+        assert {o.unit for o in found.values()} == {"ml"}
+        assert (found["ah.nl"].pack_quantity, found["ah.nl"].unit_price) == (500, 0.012)
+        assert found["jumbo.com"].unit_price == 0.02
+        assert (found["bol.com"].pack_quantity, found["bol.com"].unit_price) == (None, None), "2 bottles of what?"
 
 
 def test_settings_change_group_size(session_factory):

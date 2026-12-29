@@ -139,19 +139,18 @@ class ExtractedItem(BaseModel):
 
 
 def prepare_image(data: bytes, max_side: int = MAX_IMAGE_SIDE) -> bytes:
-    """Rotate per EXIF, shrink to what the model reads and re-encode as JPEG. Raises ValueError for non-images."""
+    """Shrink to what the model reads, rotate per EXIF and re-encode as JPEG. Raises ValueError for non-images."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise ValueError("The photo is larger than 20 MB.")
     try:
         with Image.open(io.BytesIO(data)) as img:
-            img = ImageOps.exif_transpose(img)
-            if img.mode != "RGB":
+            if img.mode == "P":
                 img = img.convert("RGB")
-            img.thumbnail((max_side, max_side))
+            img.thumbnail((max_side, max_side))  # first: a big photo takes hundreds of MB to turn or convert
             buffer = io.BytesIO()
-            img.save(buffer, format="JPEG", quality=85, optimize=True)
+            ImageOps.exif_transpose(img).convert("RGB").save(buffer, format="JPEG", quality=85, optimize=True)
             return buffer.getvalue()
-    except (UnidentifiedImageError, OSError) as exc:
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise ValueError("That file is not a photo this app can read. Use JPEG, PNG or WebP.") from exc
 
 

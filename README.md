@@ -34,9 +34,11 @@ app on the iPhone. Claude runs on your Claude plan: no API key, nothing billed p
    of lookups; Claude records each item's best offers (price, pack, promotion, validity, URL, evidence, confidence).
 3. **Judge**: offers from other sites are dropped, prices per unit computed, and each offer compared with what the item
    usually costs. It is a deal from 10% under that for a need, 20% for stock up and 30% for a wishlist item (Settings),
-   or at your target price. Unsure offers are never called deals.
+   or at your target price. Offers Claude was not sure of are kept, but they are never a deal and do not count in the
+   usual price.
 4. **Settle**: each item has at most one live deal. It opens, refreshes, stays put away after Not now, or ends.
-5. **Remember**: one price point per item per check, and one row per deal with what you did with it.
+5. **Remember**: one price point per item per check, from the offers Claude was sure of, and one row per deal with what
+   you did with it.
 
 Details: [architecture](docs/architecture.md) · [decisions](docs/decisions.md) ·
 [requirements](docs/requirements.md) · [on the Pi](docs/raspberry-pi.md) · [Claude](docs/assistant.md) · [recovery](docs/recovery.md)
@@ -103,7 +105,7 @@ copies them to the Mac, `make pi-restore` puts one back; [docs/recovery.md](docs
 |---|---|---|
 | `deals` | deal | price, pack, usual price, percent under it, promotion, validity, first and last seen, what you did and when |
 | `observations` | offer seen | price, regular price, pack, unit, unit price, promotion, confidence, evidence, URL, whether its page was opened, the assessment |
-| `price_points` | item and check | min, average, median and max per pack and per unit, the best offer, promotion and deal counts |
+| `price_points` | item and check | of the offers Claude was sure of: min, average, median and max per pack and per unit, the best offer, promotion and deal counts |
 | `run_items` | item and check | found, not found or error, with Claude's note |
 | `runs` | price check with something to do | status, batches, web lookups, tokens, plan and log as JSON |
 

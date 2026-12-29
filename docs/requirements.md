@@ -117,3 +117,11 @@ every secret; dates shown dd/mm/yyyy; no em-dashes in UI text or docs.
 | Pictures the same size for one deal or many; tile and card one piece | `style.css`, the Today section |
 | Past: tap the top for sites searched, tokens and savings | `insights.look_back`, `past.html` |
 | Colour Sea, light and dark | The tokens at the top of `style.css`, [design-style.md](design-style.md) |
+
+## R7. A review, and only what is worth it (29/12/2026)
+
+> "here are some other agent review feedbacks on improvement suggestions, read and only apply the ones you thing worth it,
+> doesn't have to do them all or any if doesn't add much value. once done with these, do a quick review and implement any
+> bug fixes you may find."
+
+What was done, what was found on the way and what was left out: D31.

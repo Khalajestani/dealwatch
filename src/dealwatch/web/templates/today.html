@@ -43,7 +43,7 @@
         {%- else %}<b>{{ deal.reason or 'A good price' }}</b>.{% if deal.valid_until %} Until {{ deal.valid_until.strftime('%d/%m') }}.{% endif %}{% endif %}
         {%- if card.is_lowest %} Lowest in {{ card.checks }} checks.{% elif card.low %} Lowest was {{ card.low.best|amount(card.unit, currency) }} on {{ card.low.at|localdate(tz) }}.{% endif %}
         {%- if deal.passed_price %} You passed at {{ deal.passed_price|per_unit(deal.unit if deal.unit_price is not none else none, currency) }}.{% endif %}</p>
-      <div class="ladder num" role="radiogroup" aria-label="Shops">
+      <div class="ladder num" role="radiogroup" aria-label="Shops" style="--n:{{ card.offers|length }}">
         {% for offer in card.offers %}
         <label>
           <input type="radio" name="shop-{{ deal.id }}" value="{{ offer.url }}" data-shop="{{ shop(offer.domain) }}"{% if loop.first %} checked{% endif %}>

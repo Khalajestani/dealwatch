@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
 from dealwatch.models import Item, PricePoint, Run
-from dealwatch.services.pricing import Baseline, assess_offer, baseline_for_item, unit_price
+from dealwatch.services.pricing import Baseline, assess_offer, baseline_for_item, quantity_in, unit_price
 from dealwatch.settings import Settings
 
 
@@ -15,6 +15,15 @@ def test_unit_price():
     assert unit_price(4.99, 8) == 0.6238
     assert unit_price(4.99, None) is None
     assert unit_price(4.99, 0) is None
+
+
+def test_a_pack_is_counted_in_the_items_unit():
+    assert quantity_in("kg", 500, "g") == 0.5 and quantity_in("ml", 1.5, "l") == 1500
+    assert (
+        quantity_in("roll", 8, "roll") == 8 and quantity_in("roll", 8, None) == 8 and quantity_in(None, 2, "piece") == 2
+    )
+    assert quantity_in("ml", 6, "piece") is None and quantity_in(None, 500, "g") is None, "says nothing per unit"
+    assert quantity_in("kg", None, "g") is None
 
 
 def _assess(price, per_unit=None, *, was=None, sure=0.8, usual=None, n=5, lowest=None, cheapest=None, **item):
@@ -54,6 +63,22 @@ def test_without_history_only_a_big_discount_on_the_cheapest_offer_counts():
     assert not _assess(4.99).is_deal, "a promotion without a price to compare is not a deal"
 
 
+def test_a_price_per_unit_is_not_set_against_a_price_per_pack():
+    # Little history, all of it per pack: 12.00 for 8 rolls is dearer than the 5.00 seen before, though 1.50 a roll is not.
+    before = Baseline(value=5.0, basis="pack", n=1, lowest=5.0)
+    offer = dict(unit_price_value=1.5, list_price=20.0, confidence=0.8, item=_item(), settings=Settings())
+    assert not assess_offer(price=12.0, baseline=before, **offer).is_deal
+    assert assess_offer(price=12.0, baseline=Baseline(), **offer).is_deal, "without that history it would count"
+    # And the other way round: an unknown pack cannot be shown to be cheaper than a price per roll.
+    unknown = offer | {"unit_price_value": None}
+    assert not assess_offer(price=0.5, baseline=Baseline(value=0.9, basis="unit", n=1, lowest=0.9), **unknown).is_deal
+
+
+def test_an_item_without_a_unit_is_counted_in_pieces_in_words_too():
+    assert _assess(20.0, 10.0, usual=16.0, unit=None).reason == "38% under its usual €16.00 each (5 checks)"
+    assert _assess(20.0, 10.0, target_unit_price=11.0, unit=None).reason == "At or under your target of €11.00 each"
+
+
 def test_a_target_is_always_worth_telling_but_an_unsure_price_never():
     a = _assess(6.40, 0.80, usual=0.86, target_unit_price=0.80)
     assert a.is_deal and a.under_target and a.reason == "At or under your target of €0.80/roll"
@@ -87,8 +112,14 @@ def test_baseline_median_and_window(session_factory):
                 )
             )
         s.commit()
-        b = baseline_for_item(s, item.id, before=now, window_days=90)
+        b = baseline_for_item(s, item, before=now, window_days=90)
         assert b.basis == "unit" and b.n == 3 and b.value == 0.875 and b.lowest == 0.75
         # points at or after `before` are excluded (the current check's own prices)
-        b2 = baseline_for_item(s, item.id, before=now - timedelta(days=5), window_days=90)
+        b2 = baseline_for_item(s, item, before=now - timedelta(days=5), window_days=90)
         assert b2.n == 2
+        # what was counted in another unit, before the item's was changed, only says what a pack costs
+        for point in item.price_points:
+            point.unit = "roll"
+        item.unit = "ml"
+        b3 = baseline_for_item(s, item, before=now, window_days=90)
+        assert (b3.basis, b3.value, b3.n) == ("pack", 7.0, 3)

@@ -16,7 +16,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .. import items as item_store
-from ..formatting import local_date, money, per_unit
+from ..formatting import local_date, money, pack, per_unit
 from ..items import Action
 from ..models import ChatMessage, Item, Observation, utcnow
 from ..queries import last_complete_run, latest_best_offers, live_deals
@@ -24,6 +24,7 @@ from ..settings import Settings
 from .claude import Claude, Unavailable
 from .insights import item_insights
 from .planner import is_due
+from .pricing import MIN_CONFIDENCE
 from .similar import find_similar
 from .tool import Tool, tool
 
@@ -47,8 +48,9 @@ def _status(item: Item, now: datetime, settings: Settings) -> str:
 
 
 def snapshot(session: Session, settings: Settings, now: datetime) -> list[dict]:
-    """One compact record per item: what it is, its targets and the best offer of its latest check."""
+    """One compact record per item: what it is, its targets and the best offer of its latest check with a sure price."""
     all_items = list(session.scalars(select(Item).order_by(Item.id)))
+    on_offer = {item.id for _, item in live_deals(session, now)}
     best = latest_best_offers(session, [i.id for i in all_items])
     records = []
     for item in all_items:
@@ -66,12 +68,15 @@ def snapshot(session: Session, settings: Settings, now: datetime) -> list[dict]:
                 "status": _status(item, now, settings),
                 "last_checked": local_date(item.last_checked_at, settings.timezone),
                 "latest_best": {
+                    "seen": local_date(offer.observed_at, settings.timezone),
                     "price": offer.price,
+                    "pack": pack(offer.pack_quantity, offer.unit) if offer.pack_quantity else None,
                     "per_unit": offer.unit_price,
                     "shop": offer.retailer_domain,
                     "promo": offer.promo_text if offer.promo_type != "none" else None,
-                    "deal": offer.is_deal,
+                    "deal": item.id in on_offer,
                     "usual": offer.baseline_price,
+                    "usual_per": offer.baseline_basis,
                 }
                 if offer
                 else None,
@@ -96,8 +101,8 @@ def build_system(session: Session, settings: Settings, now: datetime, past: list
     parts = [
         SYSTEM,
         f"TODAY\n{local:%d/%m/%Y} ({local:%A}), {local:%H:%M}",
-        "ITEMS (JSON, one record per item; null means not recorded; latest_best is the cheapest offer of the item's "
-        "latest check, usual its normal price per unit or pack)\n"
+        "ITEMS (JSON, one record per item; null means not recorded; latest_best is the cheapest offer of the last check "
+        "that had a sure price for it, deal whether it has a deal that is on now, usual its normal price per usual_per)\n"
         + json.dumps(snapshot(session, settings, now), ensure_ascii=False, separators=(",", ":")),
     ]
     if past:
@@ -153,6 +158,7 @@ def make_tools(session: Session, settings: Settings) -> list[Tool]:
             lines.append(
                 f"offer {local_date(o.observed_at, settings.timezone)}: {money(o.price, cur)}{each} at "
                 f"{o.retailer_domain}{promo}{', DEAL' if o.is_deal else ''}"
+                f"{', unsure price' if o.confidence < MIN_CONFIDENCE else ''}"
             )
         return "\n".join(lines)
 

@@ -32,7 +32,7 @@
       {%- if not item.active %}Paused
       {%- elif item.snoozed(now) %}Bought, skipped until {{ item.snooze_until|friendly(tz, now, false) }}
       {%- elif seen.last %}{{ shop(seen.last.domain) }}{% if seen.last.shops > 1 %} and {{ seen.last.shops - 1 }} more shop{{ 's' if seen.last.shops > 2 }}{% endif %}{% if item.last_checked_at and seen.last.at|localdate(tz) != item.last_checked_at|localdate(tz) %}, on {{ seen.last.at|localdate(tz) }}{% endif %}
-      {%- elif item.last_checked_at %}Nothing found yet
+      {%- elif item.last_checked_at %}No sure price yet
       {%- else %}Not checked yet{% endif %}</small></span>
     {% if seen.last %}<span class="end">{{ seen.last.best|per_unit(seen.unit, settings.currency) }}
       {%- if seen.under_pct is not none %}<small{% if item.id in on_offer %} class="good"{% endif %}>{% if seen.under_pct >= 1 %}{{ seen.under_pct }}% under{% elif seen.under_pct <= -1 %}{{ -seen.under_pct }}% over{% else %}as usual{% endif %}</small>{% endif %}</span>{% endif %}

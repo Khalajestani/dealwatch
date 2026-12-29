@@ -15,7 +15,7 @@
   <div><b>{{ insight.low.best|amount(insight.unit, currency) }}</b><span>lowest, {{ insight.low.at|localdate(tz) }}</span></div>
 </div>
 {% else %}
-<p class="muted">No prices yet. They start with the first check that finds this item.</p>
+<p class="muted">No sure price yet. It starts with the first check that finds one.</p>
 {% endif %}
 
 <p class="muted">
@@ -27,7 +27,7 @@
   {%- if item.last_checked_at %} Last checked {{ item.last_checked_at|friendly(tz, now) }}{% if last_check and last_check.note %}: {{ last_check.note }}{% endif %}.{% endif %}
   {%- if item.search_hints %} Searched as "{{ item.search_hints }}".{% endif %}
   {%- if item.target_price %} Target {{ item.target_price|money(currency) }}.{% endif %}
-  {%- if item.target_unit_price %} Target {{ item.target_unit_price|per_unit(item.unit, currency) }}.{% endif %}
+  {%- if item.target_unit_price %} Target {{ item.target_unit_price|per_unit(item.unit or 'piece', currency) }}.{% endif %}
   {%- if item.notes %} {{ item.notes }}{% endif %}
   {%- if item.reference_url %} <a href="{{ item.reference_url }}" target="_blank" rel="noopener">Product page</a>{% endif %}</p>
 
@@ -58,7 +58,7 @@
 <div class="rows num">
   {% for deal in deals %}
   <a class="line" href="{{ deal.url }}" target="_blank" rel="noopener"><span>{{ shop(deal.retailer_domain) }}, {{ deal.first_seen_at|localdate(tz) }}<small>{{ deal.reason }}</small></span>
-    <span class="end"><b>{{ deal.price|money(currency) }}</b><small>{{ {'bought': 'bought', 'dismissed': 'not now', 'open': 'ended' if deal.is_over(now.date()) else 'on now'}[deal.status] }}</small></span></a>
+    <span class="end"><b>{{ deal.price|money(currency) }}</b><small>{{ {'bought': 'bought', 'dismissed': 'not now', 'open': 'ended' if deal.is_over(today) else 'on now'}[deal.status] }}</small></span></a>
   {% endfor %}
 </div>
 {% endif %}

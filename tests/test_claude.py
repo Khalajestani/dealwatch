@@ -3,6 +3,7 @@
 import asyncio
 import os
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -29,6 +30,22 @@ def test_a_run_uses_only_the_plan_and_the_apps_tools(claude_code, monkeypatch):
     assert options.env["CLAUDE_CODE_OAUTH_TOKEN"] == "plan-token"
     assert "ANTHROPIC_API_KEY" not in os.environ and "CLAUDE_CODE_USE_BEDROCK" not in os.environ
     assert (options.model, options.effort) == ("haiku", "low") and seen["system"] == "be brief"
+
+
+def test_every_run_has_its_own_folder_and_leaves_nothing_behind(claude_code, monkeypatch, tmp_path):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))  # not where another run may be busy
+    homes = []
+    for _ in range(2):
+        seen = claude_code(result("hi"))
+        ask()
+        options = seen["options"]
+        assert options.env["CLAUDE_CONFIG_DIR"] == options.env["CLAUDE_CODE_TMPDIR"] == str(options.cwd)
+        homes.append(Path(options.cwd))
+    claude_code(raises=RuntimeError("crashed"))
+    with pytest.raises(Unavailable):
+        ask()
+    assert homes[0] != homes[1] and not any(home.exists() for home in homes)
+    assert not list(tmp_path.iterdir()), "not after a crash either"
 
 
 def test_with_a_web_policy_only_search_and_page_reading_are_added(claude_code):

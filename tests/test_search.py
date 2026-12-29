@@ -97,6 +97,10 @@ def test_recorded_items_are_validated_and_normalised():
             record.call({"item_id": 99, "status": "not_found"})
         with pytest.raises(ValueError):
             record.call({"item_id": 2, "status": "maybe"})
+        with pytest.raises(ValueError, match="one of piece, roll"):
+            record.call({"item_id": 2, "status": "found", "offers": [OFFER | {"unit": "rollen"}]})
+        with pytest.raises(ValueError, match="before today"):
+            record.call({"item_id": 2, "status": "found", "offers": [OFFER | {"valid_until": "2026-09-13"}]})
         assert "All recorded" in record.call({"item_id": 2, "status": "not_found", "note": "nothing"})
         return "done"
 

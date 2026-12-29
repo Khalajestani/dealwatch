@@ -63,6 +63,7 @@ PRIORITIES: list[tuple[str, str]] = [
 PRIORITY_KEYS = [key for key, _ in PRIORITIES]
 
 UNITS: list[str] = ["piece", "roll", "wash", "tablet", "capsule", "bag", "ml", "l", "g", "kg", "m", "pair"]
+DEFAULT_UNIT = "piece"  # what an item without a unit is counted in
 
 RETAILER_STATUSES = ["enabled", "disabled", "blocked"]
 PROMO_TYPES = ["none", "sale", "multibuy", "bundle", "bulk", "clearance", "member"]
@@ -235,13 +236,14 @@ class Observation(Base):
     retailer: Mapped[Retailer | None] = relationship()
 
     @property
-    def comparable_price(self) -> float:
-        """Price used for comparisons: per unit when known, else the pack price."""
-        return self.unit_price if self.unit_price is not None else self.price
+    def rank(self) -> tuple[int, float]:
+        """Sorts offers cheapest first: per unit, then those of an unknown pack, which only compare by the pack."""
+        return (0, self.unit_price) if self.unit_price is not None else (1, self.price)
 
 
 class PricePoint(Base):
-    """One row per (item, run) with offers: the tracked time series (min / avg / median / max, pack and per unit)."""
+    """One row per (item, run) with offers Claude was sure of: the tracked time series (min / avg / median / max, pack
+    and per unit)."""
 
     __tablename__ = "price_points"
     __table_args__ = (UniqueConstraint("item_id", "run_id", name="uq_price_point_item_run"),)
@@ -275,6 +277,10 @@ class PricePoint(Base):
 
     item: Mapped[Item] = relationship(back_populates="price_points")
     run: Mapped[Run] = relationship(back_populates="price_points")
+
+    def per_unit(self, unit: str | None) -> float | None:
+        """Its best price per `unit`; None when not known, or per another unit (the item's was changed since)."""
+        return self.min_unit_price if self.unit in (None, unit or DEFAULT_UNIT) else None
 
 
 class Deal(Base):
@@ -313,6 +319,7 @@ class Deal(Base):
 
     @property
     def comparable_price(self) -> float:
+        """What `passed_price` of the next deal is."""
         return self.unit_price if self.unit_price is not None else self.price
 
     @property

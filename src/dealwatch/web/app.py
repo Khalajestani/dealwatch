@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 from starlette.datastructures import UploadFile
 
@@ -72,7 +72,7 @@ from ..services import ask, deals, extract
 from ..services.claude import Claude, Unavailable
 from ..services.insights import deal_cards, item_insights, look_back, shop_breakdown
 from ..services.planner import due_at, is_checkable, is_due
-from ..services.runner import RunInProgress, execute_run, is_run_active
+from ..services.runner import RunInProgress, close_interrupted, execute_run, is_run_active
 from ..services.scheduler import RunScheduler
 from ..services.search import ClaudeSearchClient, SearchClient
 from ..services.similar import find_similar, normalize
@@ -143,13 +143,7 @@ def create_app(
         session_factory = make_session_factory(engine)
     with session_factory() as session:
         seed_retailers(session)
-        # A check cut off by a restart would otherwise show as running for ever.
-        session.execute(
-            update(Run)
-            .where(Run.status == "running")
-            .values(status="failed", error="interrupted by a restart", finished_at=utcnow())
-        )
-        session.commit()
+        close_interrupted(session)
         timezone = get_settings(session).timezone
     claude = claude or Claude(env.token, timezone)
 
@@ -539,7 +533,7 @@ def create_app(
             settings = get_settings(session)
             now = utcnow()
             insight = item_insights(session, [item], settings, now)[item_id]
-            breakdown = shop_breakdown(session, item_id, insight.basis)
+            breakdown = shop_breakdown(session, item, insight.basis)
         chart = (
             price_chart(
                 [(local(p.at, settings.timezone), p.best) for p in insight.points],
@@ -554,6 +548,7 @@ def create_app(
             "item_detail.html",
             nav="items",
             now=now,
+            today=local(now, settings.timezone).date(),
             item=item,
             history=history,
             last_check=last_check,
@@ -712,10 +707,10 @@ def create_app(
     def past_page(request: Request):
         with session_factory() as session:
             now = utcnow()
-            past = past_deals(session, now.date())
+            timezone = get_settings(session).timezone
+            past = past_deals(session, local(now, timezone).date())
             back = look_back(session, past)
             aside = live_deals(session, now, "dismissed")
-            timezone = get_settings(session).timezone
             checks = [
                 (run, json.loads(run.log_json or "{}"))
                 for run in session.scalars(

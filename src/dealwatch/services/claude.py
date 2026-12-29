@@ -38,9 +38,6 @@ from .tool import Tool
 log = logging.getLogger(__name__)
 SERVER = "dealwatch"
 WEB_TOOLS = ["WebSearch", "WebFetch"]
-# Its own folder, so nothing from a personal Claude Code setup (settings, memory, sessions) is read, and nothing
-# is kept: the conversation lives in chat_messages, the prices in the database.
-CLAUDE_HOME = Path(tempfile.gettempdir()) / "dealwatch-claude"
 # Inside Claude Code these outrank the plan token and would bill an API or cloud account.
 PAID_CREDENTIALS = (
     "ANTHROPIC_API_KEY",
@@ -121,8 +118,8 @@ def tokens_used(message: ResultMessage) -> int:
     return sum(int(usage.get(n) or 0) for n in ("input_tokens", "cache_creation_input_tokens", "output_tokens"))
 
 
-def plan_only_env(token: str) -> dict[str, str]:
-    """Environment for Claude Code that can only ever use the Claude plan.
+def plan_only_env(token: str, home: str) -> dict[str, str]:
+    """Environment for Claude Code that can only ever use the Claude plan, and keeps its files in `home`.
 
     Claude Code inherits this process's environment, so the credentials that would be billed elsewhere are removed
     here, where it cannot be skipped.
@@ -130,7 +127,7 @@ def plan_only_env(token: str) -> dict[str, str]:
     for name in PAID_CREDENTIALS:
         if os.environ.pop(name, None) is not None:
             log.warning("ignoring %s: Dealwatch only uses the Claude plan", name)
-    return {"CLAUDE_CODE_OAUTH_TOKEN": token, "CLAUDE_CONFIG_DIR": str(CLAUDE_HOME)}
+    return {"CLAUDE_CODE_OAUTH_TOKEN": token, "CLAUDE_CONFIG_DIR": home, "CLAUDE_CODE_TMPDIR": home}
 
 
 def adapt(t: Tool, on_error: Callable[[], None] | None = None):
@@ -211,14 +208,15 @@ class Claude:
         on_tool_error: Callable[[], None] | None,
         on_usage: Callable[[int], None] | None,
     ) -> str:
-        CLAUDE_HOME.mkdir(parents=True, exist_ok=True)
         builtin = WEB_TOOLS if web else []
-        with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as prompt_file:
+        # Its own folder for each run, so nothing from a personal Claude Code setup (settings, memory, sessions) or from
+        # another run is read, and nothing is kept: the conversation lives in chat_messages, the prices in the database.
+        with tempfile.TemporaryDirectory(prefix="dealwatch-claude-", ignore_cleanup_errors=True) as home:
             # A file, not an argument: the item list makes it too long for a command line.
-            prompt_file.write(system)
-            prompt_file.flush()
+            prompt_file = Path(home) / "system.md"
+            prompt_file.write_text(system, encoding="utf-8")
             options = ClaudeAgentOptions(
-                system_prompt={"type": "file", "path": prompt_file.name},
+                system_prompt={"type": "file", "path": str(prompt_file)},
                 tools=builtin,  # no files, no shell; the web only with a policy
                 mcp_servers={SERVER: create_sdk_mcp_server(SERVER, tools=[adapt(t, on_tool_error) for t in tools])},
                 strict_mcp_config=True,
@@ -229,8 +227,8 @@ class Claude:
                 max_turns=max_turns,
                 model=model,
                 effort=effort,
-                cwd=CLAUDE_HOME,
-                env=plan_only_env(self.token),
+                cwd=home,
+                env=plan_only_env(self.token, home),
                 extra_args={"no-session-persistence": None},
             )
             text = ""

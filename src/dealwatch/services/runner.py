@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
@@ -19,12 +18,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..domains import domain_matches, domain_of_url
-from ..formatting import local_time
-from ..models import Item, Observation, PricePoint, Retailer, Run, RunItem, utcnow
+from ..formatting import local, local_time
+from ..models import DEFAULT_UNIT, Item, Observation, Retailer, Run, RunItem, utcnow
 from ..settings import Settings, get_settings
 from . import deals
 from .planner import PlannedGroup, build_plan
-from .pricing import summarize_offers, unit_price
+from .pricing import quantity_in, record_price_points, unit_price
 from .search import GroupSearchResult, SearchClient
 
 log = logging.getLogger(__name__)
@@ -95,7 +94,7 @@ def _execute(session_factory, search_client, *, trigger, force, now) -> int | No
                 result = GroupSearchResult(group_index=group.index, model=settings.search_model, error=stopped)
             else:
                 try:
-                    result = search_client.search_group(group, settings, now.date())
+                    result = search_client.search_group(group, settings, local(now, settings.timezone).date())
                 except Exception as exc:  # a bug in one batch must not stop the others
                     log.exception("batch %s crashed", group.index)
                     result = GroupSearchResult(group.index, settings.search_model, error=f"unexpected error: {exc!r}")
@@ -106,7 +105,7 @@ def _execute(session_factory, search_client, *, trigger, force, now) -> int | No
         with session_factory() as session:
             run = session.get(Run, run_id)
             deals.assess_run(session, run, settings)
-            _record_price_points(session, run)
+            record_price_points(session, run)
             _finalize(session, run, log_data)
             _log_end(run, settings)
     except Exception as exc:
@@ -121,6 +120,19 @@ def _execute(session_factory, search_client, *, trigger, force, now) -> int | No
             _log_end(run, settings)
         raise
     return run_id
+
+
+def close_interrupted(session: Session) -> None:
+    """At start: a check cut off by a restart would show as running for ever. It is not run again, so what its finished
+    batches found is settled like that of any check; the items it did not reach stay due."""
+    settings = get_settings(session)
+    for run in session.scalars(select(Run).where(Run.status == "running").order_by(Run.id)).all():
+        log.warning("run %s was interrupted by a restart", run.id)
+        deals.assess_run(session, run, settings)
+        record_price_points(session, run)
+        run.status = "partial" if run.groups_completed else "failed"
+        run.error, run.finished_at = "interrupted by a restart", utcnow()
+        session.commit()
 
 
 def _log_end(run: Run, settings: Settings) -> None:
@@ -187,6 +199,7 @@ def _persist_group(
             if reason:
                 log_data["dropped_offers"].append({"item": planned.display_name, "reason": reason, "url": offer.url})
                 continue
+            quantity = quantity_in(item.unit, offer.pack_quantity, offer.unit)
             session.add(
                 Observation(
                     run_id=run_id,
@@ -198,9 +211,9 @@ def _persist_group(
                     price=offer.price,
                     currency=offer.currency,
                     list_price=offer.list_price,
-                    pack_quantity=offer.pack_quantity,
-                    unit=offer.unit or item.unit or None,
-                    unit_price=unit_price(offer.price, offer.pack_quantity),
+                    pack_quantity=quantity,
+                    unit=item.unit or DEFAULT_UNIT,
+                    unit_price=unit_price(offer.price, quantity),
                     promo_type=offer.promo_type,
                     promo_text=offer.promo_text,
                     valid_until=offer.valid_until_date,
@@ -225,18 +238,6 @@ def _persist_group(
         run.items_found += 1 if kept else 0
         run.items_checked += 1
         item.last_checked_at = now
-    session.commit()
-
-
-def _record_price_points(session: Session, run: Run) -> None:
-    """One PricePoint per item that had offers this run: the tracked time series."""
-    by_item: dict[int, list[Observation]] = defaultdict(list)
-    for obs in session.scalars(select(Observation).where(Observation.run_id == run.id)):
-        by_item[obs.item_id].append(obs)
-    for item_id, observations in by_item.items():
-        session.add(
-            PricePoint(item_id=item_id, run_id=run.id, observed_at=run.started_at, **summarize_offers(observations))
-        )
     session.commit()
 
 

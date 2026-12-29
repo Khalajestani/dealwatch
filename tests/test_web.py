@@ -12,6 +12,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from dealwatch.models import ChatMessage, Deal, Item, Retailer, Run, utcnow
+from dealwatch.queries import live_deals
 from dealwatch.settings import get_settings
 from dealwatch.web.app import create_app
 
@@ -237,6 +238,28 @@ def test_smart_entry_fills_the_review_card_and_keeps_the_photo_until_add(client,
     assert "err=" in r.headers["location"]
 
 
+def snapshot_in(system: str) -> list[dict]:
+    return json.loads(system.split("ITEMS (JSON")[1].split(")\n", 1)[1].split("\n\n")[0])
+
+
+def test_ask_knows_which_deals_are_still_on(client, fake_claude, session_factory):
+    client.post("/runs/start")
+    wait_for_check(client, session_factory)
+    with session_factory() as s:
+        on = {deal.item_id: deal.id for deal, _ in live_deals(s, utcnow())}
+    assert on, "the made-up shops have deals"
+
+    def deals_told() -> set[int]:
+        client.post("/ask", data={"question": "Deals?"})
+        items = snapshot_in(fake_claude.calls[-1]["system"])
+        assert all({"seen", "pack", "usual_per"} <= item["latest_best"].keys() for item in items if item["latest_best"])
+        return {item["id"] for item in items if item["latest_best"] and item["latest_best"]["deal"]}
+
+    assert deals_told() == set(on)
+    client.post(f"/deals/{on.popitem()[1]}", data={"action": "dismiss"})
+    assert deals_told() == set(on), "one you set aside is not on any more"
+
+
 def test_ask_answers_and_keeps_the_conversation(client, fake_claude, session_factory):
     def model(tools):
         assert set(tools) == {"get_item", "latest_deals", "add_item", "update_item", "item_action"}
@@ -254,7 +277,7 @@ def test_ask_answers_and_keeps_the_conversation(client, fake_claude, session_fac
     assert "Watch Komo bin bags under 12 cents a bag" in page and "Added the bin bags." in page
     call = fake_claude.calls[0]
     assert (call["model"], call["effort"]) == ("haiku", "low"), "an unknown model falls back"
-    items = json.loads(call["system"].split("usual its normal price per unit or pack)\n")[1].split("\n\n")[0])
+    items = snapshot_in(call["system"])
     assert items[0]["name"] == "Page Kitchen towels" and items[0]["latest_best"] is None
 
     fake_claude.script("Nothing yet.")
@@ -385,6 +408,7 @@ def test_not_now_from_today_with_undo(client, session_factory):
         s.commit()
     home = client.get("/").text
     assert "One deal worth a look" in home and "28% under its usual" in home and "check price" in home
+    assert 'aria-label="Shops" style="--n:1"' in home, "the card is as tall as its shops"
     assert "Open Albert Heijn" in home and 'action="/deals/restore"' not in home
 
     r = client.post(f"/deals/{deal.id}", data={"action": "dismiss", "next": "/"})
@@ -413,13 +437,12 @@ def test_not_now_from_today_with_undo(client, session_factory):
     assert "Undo" not in client.get("/?msg=x&undo=/items/1/action:delete").text, "only the app's own undo actions"
 
 
-def test_a_check_cut_off_by_a_restart_is_marked_failed(session_factory, env):
+def test_a_check_cut_off_by_a_restart_does_not_run_for_ever(session_factory, env):
     with session_factory() as s:
         s.add(Run(status="running"))
         s.commit()
-    create_app(env, session_factory=session_factory, claude=FakeClaude(enabled=False))
-    with session_factory() as s:
-        assert s.scalars(select(Run)).one().status == "failed"
+    with TestClient(create_app(env, session_factory=session_factory, claude=FakeClaude(enabled=False))) as c:
+        assert "The last check did not work. interrupted by a restart" in c.get("/").text
 
 
 def test_every_app_file_is_readable_in_the_image():

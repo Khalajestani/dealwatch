@@ -27,8 +27,8 @@ is limited to 1 GB of memory (Claude Code takes about 300 MB while it runs).
 
 | When | What |
 |---|---|
-| Every day at 02:30 Amsterdam time (Settings, Schedule, Start time) | Price check of the items that are due. Each item is still checked only as often as its priority says (need every 3 days, stock up weekly, wishlist every 2 weeks), so most days only a few items go out. A check missed while the app was down runs when it is back, within the hour. The log has "run N started" and "run N finished" in local time; Past has the same under Last checks |
-| Every night at 03:00 | Backup of the database and photos into `backups/` |
+| Every day at 02:30 Amsterdam time (Settings, Schedule, Start time) | Price check of the items that are due. Each item is still checked only as often as its priority says (need every 3 days, stock up weekly, wishlist every 2 weeks), so most days only a few items go out. A check missed while the app was down runs when it is back, within the hour. One cut off by a restart is not repeated: what it found counts, the rest is checked the next day. The log has "run N started" and "run N finished" in local time; Past has the same under Last checks |
+| Every night at 03:00 | Backup of the database and photos into `backups/`. Not made up for when the app was down |
 
 ## First setup
 
@@ -66,7 +66,8 @@ Steps marked **owner** need a password or a tap only the owner does.
 
 ## Updating
 
-`make pi-ship`. Data, backups and `.env` stay; new tables and columns are added when the app starts.
+`make pi-ship`. Data, backups and `.env` stay; the app brings the database up to date when it starts (`migrate.py`). When
+a release has a new step there, run `make pi-backups` first.
 
 ## Day to day
 

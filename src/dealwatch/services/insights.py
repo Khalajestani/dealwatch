@@ -15,7 +15,7 @@ from statistics import mean
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Deal, Item, Observation, PricePoint, Run
+from ..models import DEFAULT_UNIT, Deal, Item, Observation, PricePoint, Run
 from ..settings import Settings
 from .pricing import MIN_CONFIDENCE, Baseline, baseline_of
 
@@ -41,7 +41,7 @@ class ItemInsight:
     basis: str = "pack"  # "unit" | "pack"
     item_unit: str | None = None
     points: list[SeriesPoint] = field(default_factory=list)
-    usual: Baseline = field(default_factory=Baseline)  # before the latest check, as its deals are judged
+    usual: Baseline = field(default_factory=Baseline)  # before the latest check, on the same basis
     low: SeriesPoint | None = None
     avg_30d: float | None = None
     trend: str = "n/a"  # falling | flat | rising | n/a
@@ -54,12 +54,11 @@ class ItemInsight:
     @property
     def unit(self) -> str | None:
         """The unit its prices are per, None when they are per pack."""
-        return (self.item_unit or "unit") if self.basis == "unit" else None
+        return (self.item_unit or DEFAULT_UNIT) if self.basis == "unit" else None
 
     @property
     def usual_price(self) -> float | None:
-        """The usual price on the footing of `points`."""
-        return self.usual.value if self.usual.basis == self.basis else None
+        return self.usual.value
 
     @property
     def under_pct(self) -> int | None:
@@ -84,7 +83,7 @@ def item_insight(points: list[PricePoint], item: Item, settings: Settings, now: 
     insight = ItemInsight(item_unit=item.unit)
     if not points:
         return insight
-    by_unit = [p for p in points if p.min_unit_price is not None]
+    by_unit = [p for p in points if p.per_unit(item.unit) is not None]
     if len(by_unit) * 2 >= len(points):
         insight.basis, points = "unit", by_unit
     series = insight.points = [
@@ -97,7 +96,7 @@ def item_insight(points: list[PricePoint], item: Item, settings: Settings, now: 
         for p in points
     ]
     since = series[-1].at - timedelta(days=settings.baseline_window_days)
-    insight.usual = baseline_of([p for p in points[:-1] if p.observed_at >= since])
+    insight.usual = baseline_of([p for p in points[:-1] if p.observed_at >= since], item.unit, insight.basis)
     insight.low = min(series, key=lambda s: s.best)
     recent = [s.best for s in series if s.at >= now - timedelta(days=30)]
     insight.avg_30d = mean(recent) if recent else None
@@ -132,14 +131,16 @@ class ShopStat:
     last_seen: datetime
 
 
-def shop_breakdown(session: Session, item_id: int, basis: str) -> list[ShopStat]:
+def shop_breakdown(session: Session, item: Item, basis: str) -> list[ShopStat]:
     """What each shop asked for the item: its lowest and its latest price, cheapest shop now first."""
     column = Observation.unit_price if basis == "unit" else Observation.price
-    rows = session.execute(
-        select(Observation.retailer_domain, column, Observation.observed_at)
-        .where(Observation.item_id == item_id, column.is_not(None))
-        .order_by(Observation.observed_at, column.desc())  # of one check, the cheapest counts
+    query = select(Observation.retailer_domain, column, Observation.observed_at).where(
+        Observation.item_id == item.id, column.is_not(None), Observation.confidence >= MIN_CONFIDENCE
     )
+    if basis == "unit":  # not what was counted in another unit, before the item's was changed
+        query = query.where(func.coalesce(Observation.unit, item.unit, DEFAULT_UNIT) == (item.unit or DEFAULT_UNIT))
+    # Of one check, the cheapest counts.
+    rows = session.execute(query.order_by(Observation.observed_at, column.desc()))
     stats: dict[str, ShopStat] = {}
     for domain, price, at in rows:
         known = stats.get(domain)
@@ -174,7 +175,7 @@ class DealCard:
     @property
     def unit(self) -> str | None:
         """What `value` and `usual` are per; None when that is the pack."""
-        return (self.deal.unit or "unit") if self.deal.by_unit else None
+        return (self.deal.unit or DEFAULT_UNIT) if self.deal.by_unit else None
 
     @property
     def is_lowest(self) -> bool:
@@ -233,7 +234,7 @@ def _card(deal: Deal, item: Item, points: list[PricePoint], seen: list[Observati
         SeriesPoint(p.observed_at, price, p.best_domain, p.n_retailers)
         for p in points
         if p.observed_at < deal.last_seen_at
-        and (price := p.min_unit_price if deal.by_unit else p.min_price) is not None
+        and (price := p.per_unit(deal.unit) if deal.by_unit else p.min_price) is not None
     ]
     low = min(before, key=lambda p: p.best, default=None)
     return DealCard(deal=deal, item=item, offers=offers, checks=len(before) + 1, low=low)

@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from dealwatch.items import apply_action
 from dealwatch.models import Item, Observation, PricePoint, Run
-from dealwatch.queries import live_deals, past_deals
+from dealwatch.queries import latest_best_offers, live_deals, past_deals
 from dealwatch.services.insights import deal_cards, item_insights, look_back, shop_breakdown
 from dealwatch.services.pricing import baseline_for_item
 from dealwatch.services.runner import execute_run
@@ -40,7 +40,7 @@ def test_baseline_uses_price_points(session_factory):
             prior = [
                 p for p in s.scalars(select(PricePoint).where(PricePoint.item_id == item.id)) if p.observed_at < before
             ]
-            b = baseline_for_item(s, item.id, before=before, window_days=90)
+            b = baseline_for_item(s, item, before=before, window_days=90)
             assert b.n == len(prior)
             assert (b.basis == "unit" and b.value is not None) if prior else b.value is None
 
@@ -95,9 +95,20 @@ def test_shop_breakdown(session_factory):
     execute_run(session_factory, FakeSearchClient(seed=4), now=NOW)
     with session_factory() as s:
         item = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
-        stats = shop_breakdown(s, item.id, "unit")
+        stats = shop_breakdown(s, item, "unit")
         assert stats and stats == sorted(stats, key=lambda r: (r.last, r.low))
         assert all(r.low <= r.last and r.last_seen == NOW for r in stats)
+
+
+def test_most_checks_decide_the_footing_and_the_usual_price_follows(session_factory):
+    with session_factory() as s:
+        item = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        _add_points(s, item.id, [0.90, 0.88, 0.86, 0.84])
+        for point in s.scalars(select(PricePoint).where(PricePoint.item_id == item.id)).all()[1:]:
+            point.min_unit_price = None  # one check in four knew the pack
+        ins = item_insights(s, [item], Settings(), NOW)[item.id]
+    assert ins.basis == "pack" and len(ins.points) == 4 and ins.usual.n == 3
+    assert ins.usual_price == 0.88 * 8 and ins.under_pct is not None, "not a dash"
 
 
 class Shelf:
@@ -162,6 +173,28 @@ def test_a_price_without_its_pack_is_not_held_against_a_unit_price(session_facto
         (card,) = deal_cards(s, live_deals(s, NOW))
         assert card.unit is None and card.deal.value == 4.00 and card.on_target
         assert card.saving is None and (card.deal.usual is None or card.deal.usual > 1), "never 4.00 against 0.88"
+
+
+def test_a_price_claude_was_not_sure_of_is_kept_but_never_counts(session_factory):
+    """Kitchen towels were once "usually €0.27 a roll" because of a misread €0.17, and no real deal could beat that."""
+    with session_factory() as s:
+        towels = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        _add_points(s, towels.id, [0.90, 0.88, 0.86])
+    unsure = offer("https://www.bol.com/1", 1.34, 8).model_copy(update={"confidence": 0.35})
+    execute_run(session_factory, Shelf(Kitchen=[offer("https://www.ah.nl/1", 6.80, 8), unsure]), now=NOW)
+    later = NOW + timedelta(days=7)
+    execute_run(session_factory, Shelf(Kitchen=[unsure]), now=later)
+    with session_factory() as s:
+        towels = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        [sure, only_unsure] = [
+            s.scalars(select(PricePoint).where(PricePoint.item_id == towels.id, PricePoint.observed_at == at)).all()
+            for at in (NOW, later)
+        ]
+        assert [(p.min_unit_price, p.n_offers, p.best_domain) for p in sure] == [(0.85, 1, "ah.nl")]
+        assert only_unsure == [], "a check with nothing sure is no price"
+        assert len([o for o in towels.observations if o.confidence < 0.5]) == 2, "the offers themselves stay"
+        assert [shop.domain for shop in shop_breakdown(s, towels, "unit")] == ["ah.nl"]
+        assert latest_best_offers(s, [towels.id])[towels.id].price == 6.80
 
 
 def test_charts():

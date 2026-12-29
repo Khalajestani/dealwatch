@@ -9,8 +9,9 @@ import logging
 from sqlalchemy import Engine, delete, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from .models import Deal, Item, Run
+from .models import Deal, Item, Observation, Run
 from .services import deals
+from .services.pricing import MIN_CONFIDENCE, record_price_points
 from .settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -19,6 +20,7 @@ log = logging.getLogger(__name__)
 def _deals_from_history(engine: Engine, session_factory: sessionmaker[Session]) -> None:
     """25/12/2026: deals get their own table and the per-check report goes. The checks so far are replayed through
     the current deal rule, so the record starts with the deals there really were; checks with nothing to do go."""
+    _only_sure_prices(engine, session_factory)  # what the current rule goes by
     with session_factory() as session:
         session.execute(delete(Deal))  # a replay that was cut short starts again
         settings = get_settings(session)
@@ -35,7 +37,16 @@ def _deals_from_history(engine: Engine, session_factory: sessionmaker[Session]) 
             conn.execute(text("ALTER TABLE observations DROP COLUMN score"))
 
 
-STEPS = [_deals_from_history]
+def _only_sure_prices(engine: Engine, session_factory: sessionmaker[Session]) -> None:
+    """29/12/2026: offers Claude was not sure of no longer count in an item's prices. The price points of the checks that
+    had such offers are made again without them; the offers themselves stay."""
+    unsure = select(Observation.run_id).where(Observation.confidence < MIN_CONFIDENCE)
+    with session_factory() as session:
+        for run in session.scalars(select(Run).where(Run.id.in_(unsure))).all():
+            record_price_points(session, run)
+
+
+STEPS = [_deals_from_history, _only_sure_prices]
 
 
 def migrate(engine: Engine, session_factory: sessionmaker[Session], *, is_new: bool) -> None:

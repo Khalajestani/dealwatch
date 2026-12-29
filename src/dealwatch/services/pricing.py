@@ -2,21 +2,33 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from statistics import mean, median
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..formatting import money, per_unit
-from ..models import Item, Observation, PricePoint
+from ..models import DEFAULT_UNIT, Item, Observation, PricePoint, Run
 from ..settings import Settings
 
-MIN_CONFIDENCE = 0.5  # below this an offer is remembered but never called a deal
+MIN_CONFIDENCE = 0.5  # below this an offer is remembered, but it is never a deal and does not count in the prices
 SOLID_HISTORY = 3  # checks after which the item's own history alone decides
 THIN_HISTORY_PCT = 25.0  # until then the discount has to be this big, whatever the priority
+_CONVERT = {("g", "kg"): 0.001, ("kg", "g"): 1000, ("ml", "l"): 0.001, ("l", "ml"): 1000}
+
+
+def quantity_in(item_unit: str | None, quantity: float | None, unit: str | None) -> float | None:
+    """A pack's size in the item's unit (500 g is 0.5 for an item per kg), which an offer without a unit is in already.
+    None when it cannot be told: 500 g says nothing about an item counted in rolls."""
+    counted_in = item_unit or DEFAULT_UNIT
+    if quantity is None or unit in (None, counted_in):
+        return quantity
+    times = _CONVERT.get((unit, counted_in))
+    return quantity * times if times else None
 
 
 def unit_price(price: float | None, pack_quantity: float | None) -> float | None:
@@ -37,28 +49,26 @@ class Baseline:
         return unit_price_value if self.basis == "unit" else price
 
 
-def baseline_for_item(session: Session, item_id: int, *, before: datetime, window_days: int) -> Baseline:
+def baseline_for_item(session: Session, item: Item, *, before: datetime, window_days: int) -> Baseline:
     """The item's normal price: median of the best price seen per check (price points) inside the window, strictly
     before `before`, so a check never compares against itself. Per unit when the history has unit prices (fair
     across pack sizes), else per pack."""
     since = before - timedelta(days=window_days)
-    return baseline_of(
-        session.scalars(
-            select(PricePoint).where(
-                PricePoint.item_id == item_id, PricePoint.observed_at >= since, PricePoint.observed_at < before
-            )
-        ).all()
-    )
+    points = session.scalars(
+        select(PricePoint).where(
+            PricePoint.item_id == item.id, PricePoint.observed_at >= since, PricePoint.observed_at < before
+        )
+    ).all()
+    by_unit = any(p.per_unit(item.unit) is not None for p in points)
+    return baseline_of(points, item.unit, "unit" if by_unit else "pack")
 
 
-def baseline_of(points: Sequence[PricePoint]) -> Baseline:
-    unit_values = [p.min_unit_price for p in points if p.min_unit_price is not None]
-    if unit_values:
-        return Baseline(value=round(median(unit_values), 4), basis="unit", n=len(unit_values), lowest=min(unit_values))
-    pack_values = [p.min_price for p in points]
-    if pack_values:
-        return Baseline(value=round(median(pack_values), 4), basis="pack", n=len(pack_values), lowest=min(pack_values))
-    return Baseline()
+def baseline_of(points: Sequence[PricePoint], unit: str | None, basis: str) -> Baseline:
+    values = [p.per_unit(unit) if basis == "unit" else p.min_price for p in points]
+    values = [v for v in values if v is not None]
+    if not values:
+        return Baseline()
+    return Baseline(value=round(median(values), 4), basis=basis, n=len(values), lowest=min(values))
 
 
 def deal_bar(item_priority: str, baseline: Baseline, settings: Settings) -> float:
@@ -89,27 +99,32 @@ def assess_offer(
     """Is this offer worth telling about?
 
     The item's own history decides. A shop's "van" price is easily inflated, so it only counts while there is little
-    history, and never for an offer that is dearer than what was seen before or than `cheapest`, the best comparable
-    price of the same check. At or under the owner's target is always worth telling."""
+    history, and never for an offer that is dearer than what was seen before, or than `cheapest`: the best price of the
+    same check, per unit when this offer has a unit price, else per pack. At or under the owner's target is always worth
+    telling."""
     result = Assessment()
     currency = settings.currency
-    unit = item.unit if baseline.basis == "unit" else None
+    unit = item.unit or DEFAULT_UNIT
     comparable = baseline.comparable(price, unit_price_value)
 
     if baseline.value and comparable is not None:
         result.discount_pct = round((baseline.value - comparable) / baseline.value * 100, 1)
         if result.discount_pct > 0:
             result.reason = (
-                f"{result.discount_pct:.0f}% under its usual {per_unit(baseline.value, unit, currency)}"
+                f"{result.discount_pct:.0f}% under its usual "
+                f"{per_unit(baseline.value, unit if baseline.basis == 'unit' else None, currency)}"
                 f" ({baseline.n} check{'s' if baseline.n != 1 else ''})"
             )
             if baseline.lowest is not None and comparable < baseline.lowest:
                 result.reason += ", the lowest so far"
     if baseline.n < SOLID_HISTORY and list_price and list_price > price:
-        footing = unit_price_value if unit_price_value is not None else price
-        seen = [p for p in (baseline.lowest, cheapest) if p is not None]
+        own = unit_price_value if unit_price_value is not None else price
+        dearer = any(
+            best is not None and (mine is None or mine > best + 1e-9)
+            for mine, best in ((comparable, baseline.lowest), (own, cheapest))
+        )
         off_list = round((list_price - price) / list_price * 100, 1)
-        if all(footing <= p + 1e-9 for p in seen) and off_list > (result.discount_pct or 0):
+        if not dearer and off_list > (result.discount_pct or 0):
             result.discount_pct = off_list
             result.reason = (
                 f"{off_list:.0f}% under the shop's regular {money(list_price, currency)}, little history yet"
@@ -121,7 +136,7 @@ def assess_offer(
         and unit_price_value <= item.target_unit_price
     ):
         result.under_target = True
-        result.reason = f"At or under your target of {per_unit(item.target_unit_price, item.unit, currency)}"
+        result.reason = f"At or under your target of {per_unit(item.target_unit_price, unit, currency)}"
     if item.target_price is not None and price <= item.target_price:
         result.under_target = True
         result.reason = f"At or under your target of {money(item.target_price, currency)}"
@@ -131,13 +146,30 @@ def assess_offer(
     return result
 
 
+def record_price_points(session: Session, run: Run) -> None:
+    """One price point per item with offers this check that Claude was sure of: the history behind its usual price. A
+    misread price would pull that down for months, and real deals would no longer look like one. For a check that has
+    them they are made again."""
+    session.execute(delete(PricePoint).where(PricePoint.run_id == run.id))
+    by_item: dict[int, list[Observation]] = defaultdict(list)
+    for obs in session.scalars(
+        select(Observation).where(Observation.run_id == run.id, Observation.confidence >= MIN_CONFIDENCE)
+    ):
+        by_item[obs.item_id].append(obs)
+    for item_id, observations in by_item.items():
+        session.add(
+            PricePoint(item_id=item_id, run_id=run.id, observed_at=run.started_at, **summarize_offers(observations))
+        )
+    session.commit()
+
+
 def summarize_offers(observations: list[Observation]) -> dict:
     """Aggregate one run's offers for an item into the fields of a PricePoint (without ids)."""
     if not observations:
         raise ValueError("no observations to summarise")
     prices = [o.price for o in observations]
     unit_prices = [o.unit_price for o in observations if o.unit_price is not None]
-    best = min(observations, key=lambda o: (0, o.unit_price) if o.unit_price is not None else (1, o.price))
+    best = min(observations, key=lambda o: o.rank)
     units = [o.unit for o in observations if o.unit]
     return {
         "n_offers": len(observations),

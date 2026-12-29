@@ -48,7 +48,8 @@ The "no login" part of this entry is replaced by D20.
 Raw offers mix cheap and expensive shops, so their median made mediocre prices look like deals. One row per item
 per check (min, average, median, max, per unit, best offer) is what a person means by "the price that week". Raw
 offers stay for checking and per-shop statistics. Since 14/10/2026 the baseline reads price points only (the
-fallback to raw offers was for data from before price points, and there is none).
+fallback to raw offers was for data from before price points, and there is none). Since D31 only offers Claude was sure
+of are in them.
 
 ## D9. Charts are server-rendered SVG with a small hover script (14/09/2026)
 
@@ -219,8 +220,8 @@ To change: the item form is in `_macros.html`; the rest is in D30.
   schedule is one setting, `schedule_time` (HH:MM), daily, on the local clock of the time zone from Settings, so it
   stays 02:30 in summer and winter time. It replaces the cron field: the check is daily by design (D15). On the
   night the clocks go forward 02:30 does not exist and the check runs at 03:30. A check missed while the app was down
-  still runs within the hour. No other scheduled step reaches Claude (the backup never does; Ask, the smart entry and
-  Check now run only when used), and each check logs its start and end in local time.
+  still runs within the hour (it does since D31). No other scheduled step reaches Claude (the backup never does; Ask, the
+  smart entry and Check now run only when used), and each check logs its start and end in local time.
 - **Two kinds of bought.** Refills (toilet paper, detergent, kitchen towels) are bought again: Bought it skips them
   for 60 days (was 30). One-offs (a charger) are done: Already bought sets `status` to `bought` with `bought_at`, and
   the item is no longer checked or reported, but never deleted: it waits under Bought for good with Undo. The one-click button
@@ -282,3 +283,34 @@ glance at all of them, tiles with the chosen one joined to its card, and last th
 
 To change: colours and sizes at the top of `style.css`; how a swipe feels in `spring`, `project` and `drag` in `app.js`;
 `SHOPS_ON_A_CARD` in `insights.py`; `FILTERS_FROM` in `web/app.py`.
+
+## D31. A review: only sure prices count, one unit per item, nothing lost at a restart (29/12/2026)
+
+Another agent reviewed the code (R7). Its points were checked against the newest backup of the Pi (53 checks, 41 offers),
+the ones worth it were done, and a second look at the whole found a few more.
+
+- **Only offers Claude was sure of count in the prices.** A third of the offers had a confidence under 0.5. They were
+  never called a deal, but they did set the usual price: a misread pack made kitchen towels "normally" 0.27 a roll, so a
+  real 0.45 would have looked dear. Without them it is about 0.70. They are still stored, and shown as unsure.
+- **One unit per item.** A pack is stored in the item's unit (500 g is 0.5 kg). One in a unit that cannot be converted
+  counts as unknown, and so does the history per the old unit after an item's unit is changed. Per unit and per pack are
+  never set against each other, also not where the shop's "van" price still counts.
+- **A deal ends on its date**, not when a check notices, and the 14 quiet days run from its end. They ran from Not now, so
+  an offer that lasted longer and was missed by one search came back as news. Bring back shows the offer as it is now. What
+  you buy after Not now is not booked as that deal, and what you buy while a check runs is not found again by it. An offer
+  that is already over goes back to Claude to leave out or to correct ("t/m 4 januari" read as this year's).
+- **Dates are those of the calendar at home.** They were UTC, so an offer stayed on for an hour or two after midnight.
+- **A late job still runs.** The scheduler skips a job that is more than a second late unless told otherwise, probably why
+  five nightly backups are missing in November, and it forgets everything when the app stops, so a missed check was never
+  made up for, though D28 says so. Now both may be an hour late, and a check missed while the app was down runs at the
+  start. One that had started is not repeated, as it may be what brought the app down; what it had found is settled. A
+  missed backup waits for the next night: made at every start, a crash loop would push the good ones out.
+- **Every Claude run has its own temporary folder**; a check and a question on Ask used to share one.
+- **A photo is shrunk before anything else**: 40% less memory for one of 48 megapixels, in a container that has 1 GB.
+- **Ask knows which deals are on**, not only which offers once were, and on what date the best offer was seen.
+- **A form that waits for Claude cannot be sent twice**, and works again after Back.
+
+Considered and not done: paging and grouping in SQL for Past, and sharing one database session per page. With a few dozen
+checks and under 100 KB of logs there is nothing to win yet.
+
+To change: `MIN_CONFIDENCE` in `pricing.py`, `QUIET` in `deals.py`, `GRACE` in `scheduler.py`.
