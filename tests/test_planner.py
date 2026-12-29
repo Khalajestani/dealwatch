@@ -133,3 +133,12 @@ def test_no_enabled_retailers_warns(session_factory):
         s.commit()
         plan = build_plan(s, Settings(), now=NOW)
     assert not plan.groups and any("No shop is enabled" in w for w in plan.warnings)
+
+
+def test_check_now_leaves_out_what_was_just_bought(session_factory):
+    now = datetime(2026, 9, 14, 7, 0)
+    with session_factory() as s:
+        first, second = s.scalars(select(Item).order_by(Item.id).limit(2))
+        first.snooze_until, second.last_checked_at = now + timedelta(days=30), now
+        planned = {i.id for g in build_plan(s, Settings(), now=now, force=True).groups for i in g.items}
+        assert first.id not in planned and second.id in planned

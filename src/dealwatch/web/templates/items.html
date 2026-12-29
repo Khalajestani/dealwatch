@@ -1,68 +1,63 @@
 {% extends "base.html" %}
-{% from "_macros.html" import tile, next_check, bought_button with context %}
+{% from "_macros.html" import pic with context %}
 {% block title %}List · Dealwatch{% endblock %}
 {% block content %}
-<div class="page-head">
-  <h1>List <span class="count">{{ total }}</span></h1>
-  <a class="btn primary small hide-mobile" href="/items/new">{{ icon('plus', 'sm') }} Add item</a>
-</div>
+{% if not total %}
+<h1>Nothing on watch yet</h1>
+<p class="muted lead">Say what to look for, snap the pack or type it in.</p>
+<div class="btns"><a class="btn main" href="/items/new">Add an item</a>
+  <form method="post" action="/seed-samples"><button class="btn text" type="submit">Try it with sample items</button></form></div>
+{% else %}
+<h1>{{ total|in_words }} thing{{ 's' if total != 1 }} on your list</h1>
+<p class="muted lead">{% if next_check %}Next check {{ next_check|friendly(tz, now) }}.{% else %}No check is planned.{% endif %}</p>
 
-{% if total %}
+{% if with_filters %}
 <form method="get" action="/items" class="filters" data-autosubmit role="search">
-  <div class="search">{{ icon('search', 'sm') }}<input type="search" name="q" value="{{ filters.q }}" placeholder="Search your list" aria-label="Search your list"></div>
+  <input type="search" name="q" value="{{ filters.q }}" placeholder="Search your list" aria-label="Search your list">
   <select name="category" aria-label="Category"><option value="">All</option>{% for key, label in categories %}<option value="{{ key }}" {% if key == filters.category %}selected{% endif %}>{{ category_short[key] }}</option>{% endfor %}</select>
   {% if filters.status %}<input type="hidden" name="status" value="{{ filters.status }}">{% endif %}
 </form>
-<nav class="chips" aria-label="Show">
-  {% for key, label, url, n in status_links %}<a href="{{ url }}" class="{{ 'active' if filters.status == key }}">{{ label }}{% if key %} <span class="n">{{ n }}</span>{% endif %}</a>{% endfor %}
+<nav class="chips num" aria-label="Show">
+  {% for key, label, url, n in status_links %}<a href="{{ url }}"{% if filters.status == key %} aria-current="true"{% endif %}>{{ label }}{% if key %} {{ n }}{% endif %}</a>{% endfor %}
 </nav>
 {% endif %}
 
 {% if items %}
-<div class="list">
+<div class="rows num">
   {% for item in items %}
-  {% set b = best.get(item.id) %}
-  <div class="row linked {{ '' if item.active else 'inactive' }}">
-    {{ tile(item) }}
-    <div class="row-main">
-      <a class="row-title row-link" href="/items/{{ item.id }}">{{ item.display_name }}</a>
-      <div class="row-sub">{% if b %}{{ b.retailer_domain }} · {% endif %}{% if item.last_checked_at %}checked {{ item.last_checked_at|friendly(tz, now, false) }}{% else %}not checked yet{% endif %}</div>
-    </div>
-    {% if item.id in sparks %}<div class="hide-mobile">{{ sparks[item.id]|safe }}</div>{% endif %}
-    <div class="row-end">
-      {% if b %}<span class="price">{% if item.id in on_offer %}<span class="flame" title="A deal">{{ icon('flame', 'sm') }}</span> {% endif %}{{ b.comparable_price|per_unit(b.unit if b.unit_price is not none else none, b.currency) }}</span>{% else %}<span class="faint small">no price yet</span>{% endif %}
-      {{ next_check(item, item.id in due_ids, due_ats.get(item.id), now) }}
-    </div>
-    {{ bought_button(item, here) }}
+  {% set seen = insights[item.id] %}
+  <div class="row{{ '' if item.active else ' off' }}">
+    {{ pic(item) }}
+    <span class="what"><a class="cover" href="/items/{{ item.id }}">{{ item.display_name }}</a><small>
+      {%- if not item.active %}Paused
+      {%- elif item.snoozed(now) %}Bought, skipped until {{ item.snooze_until|friendly(tz, now, false) }}
+      {%- elif seen.last %}{{ shop(seen.last.domain) }}{% if seen.last.shops > 1 %} and {{ seen.last.shops - 1 }} more shop{{ 's' if seen.last.shops > 2 }}{% endif %}{% if item.last_checked_at and seen.last.at|localdate(tz) != item.last_checked_at|localdate(tz) %}, on {{ seen.last.at|localdate(tz) }}{% endif %}
+      {%- elif item.last_checked_at %}Nothing found yet
+      {%- else %}Not checked yet{% endif %}</small></span>
+    {% if seen.last %}<span class="end">{{ seen.last.best|per_unit(seen.unit, settings.currency) }}
+      {%- if seen.under_pct is not none %}<small{% if item.id in on_offer %} class="good"{% endif %}>{% if seen.under_pct >= 1 %}{{ seen.under_pct }}% under{% elif seen.under_pct <= -1 %}{{ -seen.under_pct }}% over{% else %}as usual{% endif %}</small>{% endif %}</span>{% endif %}
+    {# One tap: a refill is skipped for a while, anything else moves to Bought for good. The item page has both. #}
+    <form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="{{ 'bought' if item.is_refill else 'already_bought' }}"><input type="hidden" name="next" value="{{ here }}">
+      <button type="submit" class="icon-btn" aria-label="{{ 'Bought it' if item.is_refill else 'Already bought' }}: {{ item.display_name }}" title="{{ 'Bought it: skipped for %d days'|format(settings.bought_snooze_days) if item.is_refill else 'Already bought: no more checks' }}">{{ icon('check') }}</button></form>
   </div>
   {% endfor %}
 </div>
-{% elif total %}
-<div class="card empty">{{ icon('search') }}<p>Nothing matches. <a href="/items">Show everything</a></p></div>
 {% else %}
-<div class="card empty">
-  {{ icon('tag') }}
-  <p>Your list is empty. <a href="/items/new">Add your first item</a> by saying it, snapping the pack or typing it in.</p>
-  <form method="post" action="/seed-samples" class="spaced"><button class="small" type="submit">{{ icon('sparkles', 'sm') }} Try sample items</button></form>
-</div>
+<p class="muted">Nothing matches. <a href="/items">Show everything</a></p>
+{% endif %}
 {% endif %}
 
-{# Bought for good: kept with their history, no longer checked or reported. #}
+{# Kept with their history, no longer checked or reported. #}
 {% if purchased %}
-<details class="more-block">
-  <summary>Purchased <span class="faint">{{ purchased|length }}</span></summary>
-  <div class="list">
+<details class="more">
+  <summary><h2>Bought for good</h2></summary>
+  <div class="rows num">
     {% for item in purchased %}
-    <div class="row linked">
-      {{ tile(item) }}
-      <div class="row-main">
-        <a class="row-title row-link" href="/items/{{ item.id }}">{{ item.display_name }}</a>
-        <div class="row-sub">bought {{ item.bought_at|localdate(tz) }}</div>
-      </div>
-      <form method="post" action="/items/{{ item.id }}/action" class="row-action">
-        <input type="hidden" name="action" value="undo_bought"><input type="hidden" name="next" value="{{ here }}">
-        <button type="submit" class="small" aria-label="Undo: {{ item.display_name }}">{{ icon('refresh', 'sm') }} Undo</button>
-      </form>
+    <div class="row">
+      {{ pic(item) }}
+      <span class="what"><a class="cover" href="/items/{{ item.id }}">{{ item.display_name }}</a><small>{{ item.bought_at|localdate(tz) }}</small></span>
+      <form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="undo_bought"><input type="hidden" name="next" value="{{ here }}">
+        <button type="submit" class="btn soft" aria-label="Undo: {{ item.display_name }}">Undo</button></form>
     </div>
     {% endfor %}
   </div>

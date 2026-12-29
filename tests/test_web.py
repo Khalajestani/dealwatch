@@ -1,5 +1,7 @@
 import json
+import re
 import time
+from datetime import timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -44,7 +46,7 @@ def test_pages_render(client):
         "/items/new?mode=manual",
         "/ask",
         "/retailers",
-        "/history",
+        "/past",
         "/settings",
         "/items/1",
         "/items/1/edit",
@@ -52,6 +54,9 @@ def test_pages_render(client):
         r = client.get(path)
         assert r.status_code == 200, path
         assert "Sign out" not in r.text and "logout" not in r.text.lower(), "there is no sign-out (owner's request)"
+    assert re.search(r"/static/style\.css\?v=\w{8}", client.get("/").text), (
+        "a new version is never mixed with old styles"
+    )
     assert client.get("/healthz").json() == {"status": "ok"}
     assert client.get("/items/999").status_code == 404
     assert client.get("/manifest.webmanifest").json()["short_name"] == "Dealwatch"
@@ -65,6 +70,11 @@ def test_login_guards_everything_but_health_and_lasts_without_sign_out(session_f
         assert c.get("/healthz").status_code == 200
         r = c.get("/items?q=x", follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"] == "/login?next=/items%3Fq%3Dx"
+        sent_from = {"referer": "http://testserver/?deal=3"}
+        r = c.post("/deals/3", data={"action": "dismiss"}, headers=sent_from, follow_redirects=False)
+        assert r.headers["location"] == "/login?next=/%3Fdeal%3D3", "back to the page, not to the form's address"
+        r = c.post("/deals/3", headers={"referer": "https://evil.example/x"}, follow_redirects=False)
+        assert r.headers["location"] == "/login?next=/"
         assert c.post("/login", data={"password": "wrong", "next": "/items"}).status_code == 401
         r = c.post("/login", data={"password": "correct horse", "next": "//evil.example"}, follow_redirects=False)
         assert r.headers["location"] == "/", "redirects stay on the site"
@@ -150,9 +160,9 @@ def test_already_bought_in_one_click_kept_in_purchased_and_undone(client, sessio
     )
     with session_factory() as s:
         assert s.get(Item, drill.id).status == "bought"
-    listed, purchased = client.get("/items").text.split('<details class="more-block">\n  <summary>Purchased', 1)
-    assert link not in listed and link in purchased, "collapsed Purchased section"
-    assert "undo_bought" in purchased and "bought " in purchased
+    listed, purchased = client.get("/items").text.split("<h2>Bought for good</h2>", 1)
+    assert link not in listed and link in purchased, "under Bought for good"
+    assert "undo_bought" in purchased
     assert link not in client.get("/").text
     assert "Undo" in client.get(f"/items/{drill.id}").text
 
@@ -160,7 +170,7 @@ def test_already_bought_in_one_click_kept_in_purchased_and_undone(client, sessio
     assert r.url.path == f"/items/{drill.id}", "only local return paths"
     with session_factory() as s:
         assert s.get(Item, drill.id).status == "active"
-    assert "<summary>Purchased" not in client.get("/items").text
+    assert "Bought for good" not in client.get("/items").text
 
 
 class _FormReader(HTMLParser):
@@ -192,7 +202,7 @@ class _FormReader(HTMLParser):
 def _form_of(page: str) -> dict:
     """The values the item form on a page would send unchanged."""
     reader = _FormReader()
-    reader.feed(page.split('class="item-form"', 1)[1].split("</form>", 1)[0])
+    reader.feed(page.split("<main>", 1)[1].split("</form>", 1)[0])
     return reader.data
 
 
@@ -329,7 +339,7 @@ def test_settings_validation(client, session_factory):
 
 
 def test_a_check_fills_the_pages_and_the_exports(client, session_factory):
-    assert "No price check yet" in client.get("/").text and "Deals land here" in client.get("/history").text
+    assert "No prices yet" in client.get("/").text and "Deals land here" in client.get("/past").text
     assert client.get("/export/nope.csv").status_code == 404
 
     r = client.post("/runs/start", follow_redirects=False)
@@ -337,15 +347,15 @@ def test_a_check_fills_the_pages_and_the_exports(client, session_factory):
     run = wait_for_check(client, session_factory)
     assert run.status == "success" and run.trigger == "manual"
     home = client.get("/").text
-    assert "Checked today" in home and home.count('class="deal-card"') == run.deal_count
-    history = client.get("/history").text
-    assert "8 of 8 items" in history and "search: Page Kitchen towels aanbieding" in history
+    assert "checked today" in home and home.count('<article class="deal"') == run.deal_count
+    past = client.get("/past").text
+    assert "8 of 8 items" in past and "search: Page Kitchen towels aanbieding" in past and "Where it looked" in past
 
     header, first = client.get("/export/price_points.csv").text.splitlines()[:2]
     assert header.startswith("id,item_id,run_id,observed_at") and "min_unit_price" in header
     item_id = int(first.split(",")[1])
     page = client.get(f"/items/{item_id}").text
-    assert "viz-line-chart" in page and "Offers seen" in page
+    assert '<svg class="chart"' in page and "Offers seen" in page
     assert client.get(f"/items/{item_id}/price_points.csv").headers["content-type"].startswith("text/csv")
     assert "unit_price" in client.get("/export/observations.csv").text.splitlines()[0]
     assert client.get("/export/deals.csv").text.startswith("id,item_id,status")
@@ -355,7 +365,7 @@ def test_a_check_fills_the_pages_and_the_exports(client, session_factory):
     assert wait_for_check(client, session_factory).items_checked == 8
 
 
-def test_not_now_from_home_with_undo(client, session_factory):
+def test_not_now_from_today_with_undo(client, session_factory):
     with session_factory() as s:
         towels = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
         deal = Deal(
@@ -374,23 +384,28 @@ def test_not_now_from_home_with_undo(client, session_factory):
         s.add(deal)
         s.commit()
     home = client.get("/").text
-    assert 'class="deal-card"' in home and "28% under its usual" in home and "check the price at the shop" in home
-    assert '<span class="n">1</span></a><a href="/items?status=due"' in client.get("/items").text
+    assert "One deal worth a look" in home and "28% under its usual" in home and "check price" in home
+    assert "Open Albert Heijn" in home and 'action="/deals/restore"' not in home
 
     r = client.post(f"/deals/{deal.id}", data={"action": "dismiss", "next": "/"})
-    assert 'class="deal-card"' not in r.text and "Bring back" in r.text and "Set aside." in r.text
-    assert f'action="/deals/{deal.id}"><input type="hidden" name="action" value="restore">' in r.text, "Undo at hand"
+    assert "deal worth a look" not in r.text and "Bring back 1 set aside" in r.text and "Set aside until" in r.text
+    assert f'action="/deals/{deal.id}" data-undo><input type="hidden" name="action" value="restore">' in r.text, (
+        "Undo at hand"
+    )
     assert (
         "err="
         in client.post(f"/deals/{deal.id}", data={"action": "dismiss"}, follow_redirects=False).headers["location"]
     )
-    assert 'class="deal-card"' in client.post(f"/deals/{deal.id}", data={"action": "restore"}).text
+    assert "deal worth a look" in client.post(f"/deals/{deal.id}", data={"action": "restore"}).text
+    client.post(f"/deals/{deal.id}", data={"action": "dismiss"})
+    assert "deal worth a look" in client.post("/deals/restore").text, "all that was set aside at once"
 
     r = client.post(f"/items/{towels.id}/action", data={"action": "bought", "next": "/"})
-    assert 'class="deal-card"' not in r.text and 'value="undo_bought"' in r.text
-    assert ">bought</span>" in client.get("/history").text
+    assert "deal worth a look" not in r.text and 'value="undo_bought"' in r.text
+    past = client.get("/past").text
+    assert "Albert Heijn, bought" in past
     assert (
-        'class="deal-card"'
+        "deal worth a look"
         in client.post(f"/items/{towels.id}/action", data={"action": "undo_bought", "next": "/"}).text
     )
     assert client.post("/deals/999", data={"action": "dismiss"}).status_code == 404
@@ -417,3 +432,29 @@ def test_every_app_file_is_readable_in_the_image():
         if p.is_file() and "__pycache__" not in p.parts and not p.stat().st_mode & 0o004
     ]
     assert unreadable == []
+
+
+def test_the_chosen_deal_and_the_next_one_to_show(client, session_factory):
+    with session_factory() as s:
+        for n, name in enumerate(["Kitchen towels", "Cordless drill", "Shampoo"]):
+            item = s.scalar(select(Item).where(Item.name == name))
+            s.add(Deal(item_id=item.id, retailer_domain="ah.nl", title=name, url=f"https://www.ah.nl/{n}", price=5, discount_pct=40 - n))  # fmt: skip
+        s.commit()
+        first, second, third = s.scalars(select(Deal.id).order_by(Deal.id))
+    shown = re.compile(r'<article class="deal" id="deal-(\d+)">')
+    assert shown.findall(client.get("/").text) == [str(first)]
+    page = client.get(f"/?deal={second}").text
+    assert shown.findall(page) == [str(second)] and page.count('aria-current="true"') == 1
+    assert shown.findall(client.get("/?deal=999").text) == [str(first)] and client.get("/?deal=x").status_code < 500
+    r = client.post(f"/deals/{second}", data={"action": "dismiss", "next": f"/?deal={third}"})
+    assert shown.findall(r.text) == [str(third)], "the neighbour is up next"
+
+
+def test_nothing_starts_when_everything_was_just_bought(client, session_factory):
+    with session_factory() as s:
+        for item in s.scalars(select(Item)):
+            item.snooze_until = utcnow() + timedelta(days=5)
+        s.commit()
+    assert "err=" in client.post("/runs/start", follow_redirects=False).headers["location"]
+    with session_factory() as s:
+        assert s.scalar(select(Run)) is None

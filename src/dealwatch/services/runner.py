@@ -2,7 +2,7 @@
 
 Only one check can be active per process (`_run_lock`); the daily schedule and Run now both go through
 `execute_run`. A check with nothing due leaves no trace. Batches run one after another, so the Pi only ever runs one
-Claude Code for a check. Every step records what happened on the Run row, so History shows lookups and errors even
+Claude Code for a check. Every step records what happened on the Run row, so Past shows lookups and errors even
 when something failed half-way.
 """
 
@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..domains import domain_matches, domain_of_url, normalize_domain
+from ..domains import domain_matches, domain_of_url
 from ..formatting import local_time
 from ..models import Item, Observation, PricePoint, Retailer, Run, RunItem, utcnow
 from ..settings import Settings, get_settings
@@ -175,13 +175,13 @@ def _persist_group(
             continue
         kept = 0
         for offer in item_result.offers if item_result else []:
-            domain = domain_of_url(offer.url) or normalize_domain(offer.retailer_domain)
+            domain = domain_of_url(offer.url)  # not the shop the model names
             reason = None
-            if not domain or offer.price <= 0:
-                reason = "no domain or price"
+            if offer.price <= 0:
+                reason = "no price"
             elif not _domain_permitted(domain, group):
                 reason = f"domain {domain} not permitted"
-            retailer = _match_retailer(domain, retailers) if domain else None
+            retailer = _match_retailer(domain, retailers)
             if reason is None and retailer is not None and retailer.status == "blocked":
                 reason = f"retailer {domain} is blocked"
             if reason:

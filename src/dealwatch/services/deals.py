@@ -102,7 +102,8 @@ def _settle(session: Session, item: Item, found: Observation | None, at: datetim
     if cheaper or (live is None and at - last.decided_at >= QUIET):
         last.ended_at = last.ended_at or at
         deal = _opened(item, found, at)
-        deal.passed_price = last.comparable_price if cheaper else None
+        if cheaper and (found.unit_price is None) == (last.unit_price is None):  # shown on the same footing
+            deal.passed_price = last.comparable_price
         session.add(deal)
     else:
         last.last_seen_at, last.ended_at, last.valid_until = at, None, found.valid_until
@@ -123,7 +124,8 @@ def _opened(item: Item, found: Observation, at: datetime) -> Deal:
 def _copy(deal: Deal, found: Observation, at: datetime) -> None:
     for name in _COPIED:
         setattr(deal, name, getattr(found, name))
-    deal.usual_price, deal.reason, deal.last_seen_at = found.baseline_price, found.reasons, at
+    deal.usual_price, deal.usual_basis = found.baseline_price, found.baseline_basis
+    deal.reason, deal.last_seen_at = found.reasons, at
 
 
 # --- what you decide --------------------------------------------------------------------------
@@ -135,7 +137,7 @@ def dismiss(session: Session, deal: Deal) -> str:
         raise ValueError("this deal is not open any more")
     deal.status, deal.decided_at = "dismissed", utcnow()
     session.commit()
-    return "Set aside. Back when it gets cheaper or a new offer starts."
+    return "Set aside until a better or a new offer."
 
 
 def restore(session: Session, deal: Deal) -> str:
@@ -157,7 +159,9 @@ def bought(session: Session, item: Item, at: datetime) -> None:
 
 
 def undo_bought(session: Session, item: Item) -> None:
-    """The purchase was a slip: the deal it closed just now is open again. The caller commits."""
+    """The purchase was a slip: the deal it closed just now is open again, and the last purchase is the one before
+    (as far as deals tell). The caller commits."""
     deal = latest(session, item.id)
     if deal and deal.status == "bought" and utcnow() - deal.decided_at < timedelta(days=1):
         deal.status, deal.decided_at, deal.ended_at = "open", None, None
+    item.last_bought_at = max((d.decided_at for d in item.deals if d.status == "bought"), default=None)

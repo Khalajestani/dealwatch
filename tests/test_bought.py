@@ -52,5 +52,5 @@ def test_bought_items_are_not_searched_until_undone(session_factory):
         assert s.scalar(select(RunItem).where(RunItem.run_id == run_id, RunItem.item_id == drill_id)) is None
         drill = s.get(Item, drill_id)
         apply_action(s, drill, "undo_bought", Settings())
-        assert drill.status == "active" and drill.bought_at is None and drill.last_bought_at is not None
+        assert drill.status == "active" and drill.bought_at is None and drill.last_bought_at is None
         assert drill_id in planned_ids(s)

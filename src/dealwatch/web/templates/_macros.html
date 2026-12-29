@@ -1,35 +1,12 @@
-{% macro cat(key) -%}
-<span class="cat cat-{{ key }}"><i>{{ icon(category_icon.get(key, 'tag'), 'sm') }}</i>{{ category_short.get(key, key) }}</span>
+{% macro pic(item) -%}
+{# The item's photo, or the icon of its category. #}
+{% if item.image_path %}<img class="pic" src="/uploads/{{ item.image_path }}" alt="" draggable="false">
+{%- else %}<span class="pic">{{ icon(category_icon.get(item.category, 'tag')) }}</span>{% endif %}
 {%- endmacro %}
 
-{% macro tile(item) -%}
-{# The item's photo, or its category icon in the category colour. #}
-{% if item.image_path %}<span class="tile photo"><img src="/uploads/{{ item.image_path }}" alt=""></span>
-{%- else %}<span class="tile cat-{{ item.category }}">{{ icon(category_icon.get(item.category, 'tag')) }}</span>{% endif %}
-{%- endmacro %}
-
-{% macro priority_badge(key) -%}
-<span class="badge {{ key }}">{% if key == 'need' %}{{ icon('zap', 'sm') }}{% elif key == 'wishlist' %}{{ icon('heart', 'sm') }}{% else %}{{ icon('bag', 'sm') }}{% endif %} {{ priority_short.get(key, key) }}</span>
-{%- endmacro %}
-
-{% macro next_check(item, due, at, now) -%}
-{# When the item is looked at next: in the next check, in some days, or not (bought, paused, snoozed after buying). #}
-{% if item.status == 'bought' %}<span class="badge ok">{{ icon('check', 'sm') }} bought {{ item.bought_at|localdate(tz) }}</span>
-{%- elif not item.active %}<span class="badge">{{ icon('pause', 'sm') }} paused</span>
-{%- elif item.snooze_until and item.snooze_until > now %}<span class="badge snoozed">{{ icon('clock', 'sm') }} snoozed</span>
-{%- elif due %}<span class="badge due">{{ icon('refresh', 'sm') }} next check</span>
-{%- else %}{% set days = ((at - now).total_seconds() / 86400)|round(0, 'ceil')|int %}<span class="badge">{{ icon('clock', 'sm') }} {{ 'tomorrow' if days <= 1 else 'in %d days'|format(days) }}</span>{% endif %}
-{%- endmacro %}
-
-{% macro bought_button(item, back) -%}
-{# One click from a list: a refill is skipped for a while, anything else moves to Purchased for good (the item page
-   has both). On a phone only the tick shows, to leave room for the name. #}
-{% set label = 'Bought it' if item.is_refill else 'Already bought' %}
-<form method="post" action="/items/{{ item.id }}/action" class="row-action">
-  <input type="hidden" name="action" value="{{ 'bought' if item.is_refill else 'already_bought' }}">
-  <input type="hidden" name="next" value="{{ back }}">
-  <button type="submit" class="ok small" aria-label="{{ label }}: {{ item.display_name }}" title="{{ 'Skips it for %d days'|format(settings.bought_snooze_days) if item.is_refill else 'Moves it to Purchased: no more checks or deals' }}">{{ icon('check', 'sm') }}<span class="hide-mobile">{{ label }}</span></button>
-</form>
+{% macro action(item, name, label, title) -%}
+{# One of the quick actions of items.apply_action, as a button. #}
+<form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="{{ name }}"><button type="submit" class="btn soft"{% if title %} title="{{ title }}"{% endif %}>{{ label }}</button></form>
 {%- endmacro %}
 
 {% macro money_input(name, value, placeholder, label_id) -%}
@@ -40,20 +17,20 @@
 {# The one item form, for adding (by hand or after the smart entry) and for editing. Only what the price checks
    use is asked; a product link or notes from the smart entry or Ask are kept as they are. `v` holds the values,
    the caller adds the buttons next to Save. #}
-<form method="post" action="{{ action }}" class="item-form">
+<form method="post" action="{{ action }}">
   {% if v.get('image_path') %}<input type="hidden" name="image_path" value="{{ v.image_path }}">{% endif %}
   {% for key in ('reference_url', 'notes') if v.get(key) %}<input type="hidden" name="{{ key }}" value="{{ v[key] }}">{% endfor %}
 
-  <section class="form-section">
-    <h3>{{ icon('search', 'sm') }} What to look for</h3>
+  <section>
+    <h2>What to look for</h2>
     <div class="fields">
       <div class="wide">
         <label for="f-name">Name</label>
         <input id="f-name" type="text" name="name" value="{{ v.get('name') or '' }}" required placeholder="Kitchen towels" autocomplete="off" data-similar="similar-box" data-exclude="{{ v.get('id') or '' }}">
-        <div id="similar-box" class="similar spaced" aria-live="polite"></div>
+        <div id="similar-box" class="similar" aria-live="polite"></div>
       </div>
       <div>
-        <label for="f-brand">Brand <span class="faint">optional</span></label>
+        <label for="f-brand">Brand <span>optional</span></label>
         <input id="f-brand" type="text" name="brand" value="{{ v.get('brand') or '' }}" placeholder="Page" autocomplete="off" data-similar-brand>
       </div>
       <div>
@@ -61,15 +38,15 @@
         <select id="f-category" name="category">{% for key, label in categories %}<option value="{{ key }}" {% if key == (v.get('category') or 'household') %}selected{% endif %}>{{ category_short[key] }}</option>{% endfor %}</select>
       </div>
       <div class="wide">
-        <label for="f-hints">Search words <span class="faint">optional</span></label>
+        <label for="f-hints">Search words <span>optional</span></label>
         <input id="f-hints" type="text" name="search_hints" value="{{ v.get('search_hints') or '' }}" placeholder="keukenpapier XXL, 8 rollen" autocomplete="off">
         <div class="help">Pack size, variant or model number. Dutch works best: Claude searches the shops with these.</div>
       </div>
     </div>
   </section>
 
-  <section class="form-section">
-    <h3>{{ icon('zap', 'sm') }} How much you need it</h3>
+  <section>
+    <h2>How much you need it</h2>
     <div class="seg" role="radiogroup" aria-label="Priority">
       {% for key, label in priorities %}
       <input type="radio" id="f-priority-{{ key }}" name="priority" value="{{ key }}" {% if key == (v.get('priority') or 'stock_up') %}checked{% endif %}>
@@ -79,12 +56,12 @@
     <div class="help">Need it: the best price soon. Stock up: only real deals. Wishlist: only great deals.</div>
   </section>
 
-  <section class="form-section">
-    <h3>{{ icon('euro', 'sm') }} When to tell you</h3>
+  <section>
+    <h2>When to tell you</h2>
     <div class="help">Leave the targets blank to judge by the item's own price history. At or under a target is always a deal.</div>
     <div class="fields">
       <div class="wide">
-        <label for="f-target">Target price per pack <span class="faint">optional</span></label>
+        <label for="f-target">Target price per pack <span>optional</span></label>
         {{ money_input('target_price', v.get('target_price'), '4.50', 'f-target') }}
       </div>
       <div>
@@ -92,7 +69,7 @@
         <select id="f-unit" name="unit"><option value="">pack</option>{% for u in units %}<option value="{{ u }}" {% if u == v.get('unit') %}selected{% endif %}>{{ u }}</option>{% endfor %}</select>
       </div>
       <div>
-        <label for="f-unit-target">Target per unit <span class="faint">optional</span></label>
+        <label for="f-unit-target">Target per unit <span>optional</span></label>
         {{ money_input('target_unit_price', v.get('target_unit_price'), '0.30', 'f-unit-target') }}
       </div>
       <div class="wide toggle-row">
@@ -102,9 +79,9 @@
     </div>
   </section>
 
-  <details class="form-section"{% if v.get('check_interval_days') %} open{% endif %}>
+  <details class="more"{% if v.get('check_interval_days') %} open{% endif %}>
     <summary>Check more or less often</summary>
-    <div class="fields spaced">
+    <div class="fields">
       <div>
         <label for="f-interval">Check every (days)</label>
         <input id="f-interval" type="text" inputmode="numeric" name="check_interval_days" value="{{ v.get('check_interval_days') or '' }}" placeholder="as the priority says" autocomplete="off">
@@ -112,8 +89,8 @@
     </div>
   </details>
 
-  <div class="form-foot">
-    <button class="primary" type="submit">{{ icon('check', 'sm') }} {{ submit }}</button>
+  <div class="btns">
+    <button class="btn main" type="submit">{{ submit }}</button>
     {{ caller() if caller }}
   </div>
 </form>
@@ -124,12 +101,12 @@
 <div class="talk">
   <div class="talk-field">
     <textarea id="{{ name }}" name="{{ name }}" rows="3" maxlength="2000" placeholder="{{ placeholder }}"></textarea>
-    <button type="button" class="mic-btn" data-voice="{{ name }}" title="Talk" aria-label="Talk" hidden>{{ icon('mic') }}</button>
+    <button type="button" class="icon-btn mic" data-voice="{{ name }}" title="Talk" aria-label="Talk" hidden>{{ icon('mic') }}</button>
   </div>
-  <div class="voice-status muted small" aria-live="polite"></div>
+  <div class="voice-status help" aria-live="polite"></div>
   {% if photo %}
   <div class="talk-photo">
-    <label class="btn small">{{ icon('camera', 'sm') }} Add a photo<input type="file" name="photo" accept="image/*" data-preview="{{ name }}-photo" hidden></label>
+    <label class="btn soft">{{ icon('camera', 'sm') }} Add a photo<input type="file" name="photo" accept="image/*" data-preview="{{ name }}-photo" hidden></label>
     <img id="{{ name }}-photo" class="preview" alt="The photo that goes with it">
   </div>
   {% endif %}

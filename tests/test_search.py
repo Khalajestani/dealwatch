@@ -134,3 +134,14 @@ def test_a_page_counts_as_read_only_when_the_app_saw_it_opened():
 def test_offer_fields_are_cleaned():
     offer = Offer(**OFFER | {"pack_quantity": 0, "list_price": -1, "valid_until": "soon"})
     assert offer.pack_quantity is None and offer.list_price is None and offer.valid_until_date is None
+
+
+def test_an_offer_needs_a_real_address():
+    def url(text):
+        return Offer(retailer_domain="ah.nl", title="Page", url=text, price=1).url
+
+    assert url(" https://www.ah.nl/p/1 ") == "https://www.ah.nl/p/1" and url("HTTPS://ah.nl/1") == "HTTPS://ah.nl/1"
+    assert url("www.ah.nl/p/1") == "https://www.ah.nl/p/1" and url("//ah.nl/p/1") == "https://ah.nl/p/1"
+    for text in ("", "see the shop", "javascript:alert(1)", "https://"):
+        with pytest.raises(ValueError, match="full address"):
+            url(text)

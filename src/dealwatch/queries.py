@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from .models import Deal, Item, Observation, Run
+from .models import Deal, Item, Observation, Retailer, Run
 
 
 def _latest_check_per_item(item_ids: list[int]):
@@ -60,13 +61,24 @@ def live_deals(session: Session, now: datetime, status: str = "open") -> list[tu
     return [(deal, item) for deal, item in rows]
 
 
-def past_deals(session: Session, today: date, limit: int = 200) -> list[tuple[Deal, Item]]:
+def past_deals(session: Session, today: date) -> list[tuple[Deal, Item]]:
     """Every deal that is over, newest first."""
     rows = session.execute(
         select(Deal, Item)
         .join(Item, Item.id == Deal.item_id)
         .where(or_(Deal.ended_at.is_not(None), Deal.valid_until < today))
         .order_by(Deal.first_seen_at.desc(), Deal.id.desc())
-        .limit(limit)
     )
     return [(deal, item) for deal, item in rows]
+
+
+def shop_namer(session: Session) -> Callable[[str], str]:
+    """How a shop reads on the pages: 'Albert Heijn' for ah.nl and its subdomains, else the domain itself."""
+    names = dict(session.execute(select(Retailer.domain, Retailer.name)).all())
+
+    def name(domain: str) -> str:
+        parts = domain.split(".")
+        known = (names.get(".".join(parts[i:])) for i in range(len(parts) - 1))
+        return next(filter(None, known), domain)
+
+    return name

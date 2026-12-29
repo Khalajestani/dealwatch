@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pic with context %}
+{% block title %}Past · Dealwatch{% endblock %}
+{% set currency = settings.currency %}
+{% block content %}
+{% if back %}
+<details class="sum">
+  <summary>
+    <h1>{% if back.bought %}{{ back.bought|length }} bought, about €{{ back.saved|round|int }} saved{% else %}{{ back.checks }} check{{ 's' if back.checks != 1 }}, nothing bought yet{% endif %}</h1>
+    <span class="muted">Against what these normally cost you, since {{ back.since|localdate(tz) }}.</span>
+    <span class="open"><span class="closed">More about the numbers</span><span class="opened">Less</span>{{ icon('down', 'sm') }}</span>
+  </summary>
+  <div class="numbers num">
+    <h2>What you saved</h2>
+    <dl>
+      {% for deal, item in back.bought[:8] %}<div><dt>{{ item.display_name }}<small>{{ deal.price|money(currency) }} at {{ shop(deal.retailer_domain) }}{% if deal.saving and deal.saving > 0 %}, usually {{ (deal.price + deal.saving)|money(currency) }}{% endif %}</small></dt><dd class="good">{{ [deal.saving or 0, 0]|max|money(currency) }}</dd></div>{% endfor %}
+      <div><dt>Left on the table<small>{{ back.left }} deal{{ 's' if back.left != 1 }} you passed on or missed</small></dt><dd>{{ back.left_saving|money(currency) }}</dd></div>
+    </dl>
+    <h2>Where it looked</h2>
+    <dl>
+      <div><dt>Shops searched<small>{{ back.shops_with_price }} of them had a price for you</small></dt><dd>{{ back.shops_searched }}</dd></div>
+      <div><dt>Checks</dt><dd>{{ back.checks }}</dd></div>
+      <div><dt>Searches and pages read<small>{{ back.prices }} prices found</small></dt><dd>{{ back.lookups }}</dd></div>
+    </dl>
+    {% if back.cheapest %}
+    <h2>Cheapest most often</h2>
+    <div class="wins">
+      {% for domain, times in back.cheapest %}<div><span>{{ shop(domain) }}</span><i class="gauge" style="--w:{{ (times / back.cheapest[0][1] * 100)|round(1) }}%"></i><b>{{ times }}</b></div>{% endfor %}
+    </div>
+    {% endif %}
+    <h2>What it used</h2>
+    {% if back.tokens %}
+    <dl><div><dt>Tokens per check, on average<small>From your Claude plan, no extra cost</small></dt><dd>{{ (back.tokens_per_check / 1000)|round|int }}k</dd></div></dl>
+    {{ bars }}
+    {% else %}<p class="muted">Counted from the next check on. It comes from your Claude plan, at no extra cost.</p>{% endif %}
+  </div>
+</details>
+{% endif %}
+
+{% if aside %}
+<h2>Set aside for now</h2>
+<div class="rows">
+  {% for deal, item in aside %}
+  <div class="row">
+    {{ pic(item) }}
+    <span class="what"><a class="cover" href="/items/{{ item.id }}">{{ item.display_name }}</a><small>{{ deal.price|money(currency) }} at {{ shop(deal.retailer_domain) }}{% if deal.valid_until %}, until {{ deal.valid_until.strftime('%d/%m') }}{% endif %}</small></span>
+    <form method="post" action="/deals/{{ deal.id }}"><input type="hidden" name="action" value="restore"><input type="hidden" name="next" value="/?deal={{ deal.id }}"><button type="submit" class="btn soft">Bring back</button></form>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<h2>Past deals</h2>
+{% if past %}
+<div class="rows num">
+  {% for deal, item in past %}
+  <a class="row" href="/items/{{ item.id }}">
+    {{ pic(item) }}
+    <span class="what">{{ item.display_name }}<small>{{ deal.first_seen_at|localdate(tz) }}, {{ shop(deal.retailer_domain) }}, {{ {'bought': 'bought', 'dismissed': 'not now', 'open': 'ended'}[deal.status] }}</small></span>
+    <span class="end">{{ deal.price|money(currency) }}{% if deal.discount_pct and deal.discount_pct >= 1 %}<small class="good">{{ deal.discount_pct|round|int }}% under</small>{% endif %}</span>
+  </a>
+  {% endfor %}
+</div>
+{% if older %}<p class="muted">{{ older }} older ones are in the deals spreadsheet below.</p>{% endif %}
+{% else %}
+<p class="muted">Deals land here when they end, with what you did: bought, not now, or left.</p>
+{% endif %}
+
+{% if checks %}
+<details class="more">
+  <summary><h2>Last checks</h2></summary>
+  <div class="rows num">
+    {% for run, log in checks %}
+    <details class="more">
+      <summary class="row"><i class="dot {{ run.status }}"></i>
+        <span class="what">{{ run.started_at|friendly(tz, now)|capitalize }}<small>{{ run.items_checked }} of {{ run.items_planned }} items, {{ run.web_lookups }} lookup{{ 's' if run.web_lookups != 1 }}{% if run.tokens %}, {{ (run.tokens / 1000)|round|int }}k tokens{% endif %}{% if run.deal_count %}, {{ run.deal_count }} deal{{ 's' if run.deal_count != 1 }}{% endif %}</small></span></summary>
+      <div class="log">
+        {% if run.error %}<p>{{ run.error }}</p>{% endif %}
+        {% for ri in run.run_items %}<p><strong>{{ ri.item.display_name }}</strong>: {{ ri.status.replace('_', ' ') }}{% if ri.note %}. {{ ri.note }}{% endif %}</p>{% endfor %}
+        {% for lines in (log.lookups or {}).values() %}{% for line in lines %}<p>{{ line }}</p>{% endfor %}{% endfor %}
+        {% for drop in log.dropped_offers or [] %}<p>Dropped for {{ drop.item }}: {{ drop.reason }}</p>{% endfor %}
+        {% for warning in log.warnings or [] %}<p>{{ warning }}</p>{% endfor %}
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+</details>
+{% endif %}
+<p class="muted">For a spreadsheet: <a href="/export/deals.csv">deals</a>, <a href="/export/price_points.csv">price per item per check</a>, <a href="/export/observations.csv">every offer seen</a>.</p>
+{% endblock %}

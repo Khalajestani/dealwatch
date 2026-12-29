@@ -50,8 +50,7 @@ def install(app: FastAPI, env: Env) -> None:
     async def guard(request: Request, call_next):
         path = request.url.path
         if env.auth_enabled and not path.startswith(PUBLIC_PREFIXES) and not request.session.get("auth"):
-            target = path + (f"?{request.url.query}" if request.url.query else "")
-            return RedirectResponse(f"/login?next={quote(target)}", status_code=303)
+            return RedirectResponse(f"/login?next={quote(_page_of(request))}", status_code=303)
         # The login cookie travels with every request, so state-changing ones must come from our own pages.
         if request.method not in SAFE_METHODS and not _same_origin(request):
             return PlainTextResponse("Cross-site request blocked", status_code=403)
@@ -88,6 +87,16 @@ def safe_next(value: str | None, default: str = "/") -> str:
     if value and value.startswith("/") and not value.startswith("//") and "\\" not in value:
         return value
     return default
+
+
+def _page_of(request: Request) -> str:
+    """The page to come back to after signing in: the one asked for, or the one a form was sent from."""
+    url = request.url
+    if request.method not in SAFE_METHODS:
+        url = urlsplit(request.headers.get("referer", ""))
+        if url.netloc != request.headers.get("host"):
+            return "/"
+    return url.path + (f"?{url.query}" if url.query else "")
 
 
 def _same_origin(request: Request) -> bool:

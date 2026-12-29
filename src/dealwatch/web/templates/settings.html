@@ -4,36 +4,27 @@
 <h1>Settings</h1>
 <form method="post" action="/settings">
 {% for group, specs in groups.items() %}
-<div class="card settings-group">
-  <h2 class="flush">{{ group }}</h2>
+<h2>{{ group }}</h2>
+<div class="rows">
   {% for spec in specs %}
   {% set value = settings[spec.key] %}
-  <div class="settings-row">
-    <div><label for="{{ spec.key }}"><strong>{{ spec.label }}</strong></label><div class="help">{{ spec.help }}</div></div>
-    <div>
-      {% if spec.kind == 'bool' %}
-        <label class="inline"><input type="checkbox" id="{{ spec.key }}" name="{{ spec.key }}" value="1" {% if value %}checked{% endif %}> enabled</label>
-      {% elif spec.kind == 'choice' %}
-        <select id="{{ spec.key }}" name="{{ spec.key }}">
-          {% for key, label in spec.choices %}<option value="{{ key }}" {% if key == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select>
-      {% else %}
-        <input type="{{ 'time' if spec.kind == 'time' else 'text' }}" id="{{ spec.key }}" name="{{ spec.key }}" value="{{ value }}"{% if spec.kind == 'int' %} inputmode="numeric"{% elif spec.kind == 'float' %} inputmode="decimal"{% endif %}>
-      {% endif %}
-    </div>
+  <div class="setting">
+    <div><label for="{{ spec.key }}">{{ spec.label }}</label><div class="help">{{ spec.help }}</div></div>
+    {% if spec.kind == 'bool' %}<input type="checkbox" id="{{ spec.key }}" name="{{ spec.key }}" value="1"{% if value %} checked{% endif %}>
+    {% elif spec.kind == 'choice' %}<select id="{{ spec.key }}" name="{{ spec.key }}">{% for key, label in spec.choices %}<option value="{{ key }}"{% if key == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    {% else %}<input type="{{ 'time' if spec.kind == 'time' else 'text' }}" id="{{ spec.key }}" name="{{ spec.key }}" value="{{ value }}"{% if spec.kind == 'int' %} inputmode="numeric"{% elif spec.kind == 'float' %} inputmode="decimal"{% endif %}>{% endif %}
   </div>
   {% endfor %}
 </div>
 {% endfor %}
-<button class="primary" type="submit">{{ icon('check', 'sm') }} Save settings</button>
+<div class="btns"><button class="btn main" type="submit">Save settings</button></div>
 </form>
 
-<div class="card spaced">
-  <h2 class="flush">On this machine (from .env, read-only)</h2>
-  <ul class="small">
-    <li>Claude: {% if claude_ready %}<span class="badge ok">connected to your Claude plan</span>{% else %}<span class="badge danger">not connected</span> <span class="muted">see docs/assistant.md</span>{% endif %}</li>
-    <li>Login: {% if env.auth_enabled %}<span class="badge ok">password set</span>{% else %}<span class="badge warn">no password, open to anyone who can reach it</span>{% endif %}</li>
-    <li>Database: <code>{{ env.db_path }}</code> · backups: <code>{{ env.backups_dir }}</code>, nightly at 03:00, newest {{ env.backups_keep }} kept</li>
-  </ul>
+<h2>On this machine</h2>
+<div class="rows">
+  <div class="line"><span>Claude</span><b{% if not claude_ready %} class="bad"{% endif %}>{{ 'connected to your Claude plan' if claude_ready else 'not connected, see docs/assistant.md' }}</b></div>
+  <div class="line"><span>Login</span><b{% if not env.auth_enabled %} class="bad"{% endif %}>{{ 'password set' if env.auth_enabled else 'no password: open to anyone who can reach it' }}</b></div>
+  <div class="line"><span>Database</span><b>{{ env.db_path }}</b></div>
+  <div class="line"><span>Backups<small>Every night at 03:00, the newest {{ env.backups_keep }} are kept</small></span><b>{{ env.backups_dir }}</b></div>
 </div>
 {% endblock %}

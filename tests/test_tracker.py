@@ -3,11 +3,15 @@ from datetime import datetime, timedelta
 from conftest import FakeSearchClient
 from sqlalchemy import select
 
+from dealwatch.items import apply_action
 from dealwatch.models import Item, Observation, PricePoint, Run
-from dealwatch.services.insights import item_insight, retailer_breakdown
+from dealwatch.queries import live_deals, past_deals
+from dealwatch.services.insights import deal_cards, item_insights, look_back, shop_breakdown
 from dealwatch.services.pricing import baseline_for_item
 from dealwatch.services.runner import execute_run
-from dealwatch.web.charts import Series, line_chart, nice_ticks, sparkline
+from dealwatch.services.search import GroupSearchResult, ItemResult, Offer
+from dealwatch.settings import Settings
+from dealwatch.web.charts import price_chart, token_bars
 
 NOW = datetime(2026, 9, 14, 7, 0)
 
@@ -76,45 +80,98 @@ def _add_points(session, item_id, unit_values, domains=("ah.nl",), start=NOW - t
 def test_item_insight_statistics(session_factory):
     with session_factory() as s:
         item = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        shampoo = s.scalar(select(Item).where(Item.name == "Shampoo"))
         _add_points(s, item.id, [0.90, 0.88, 0.86, 0.84, 0.82, 0.70], domains=("ah.nl", "jumbo.com"))
-        ins = item_insight(s, item, NOW)
-        empty = item_insight(s, s.scalar(select(Item).where(Item.name == "Shampoo")), NOW)
-    assert ins.basis == "unit" and ins.n_points == 6 and ins.unit == "roll"
-    assert ins.last.best == 0.70 and ins.prev.best == 0.82 and ins.change_vs_prev_pct == -14.6
-    assert ins.low == 0.70 and ins.at_all_time_low and ins.low_domain == "jumbo.com"
-    assert ins.trend == "falling" and ins.trend_pct_per_check < 0
-    assert ins.best_domain == "ah.nl" and ins.avg_30d == 0.70 and ins.first_seen == NOW - timedelta(days=60)
-    assert empty.n_points == 0 and empty.trend == "n/a" and not empty.at_all_time_low
+        both = item_insights(s, [item, shampoo], Settings(), NOW)
+        ins, empty = both[item.id], both[shampoo.id]
+    assert ins.basis == "unit" and len(ins.points) == 6 and ins.unit == "roll"
+    assert ins.last.best == 0.70 and ins.low.best == 0.70 and ins.low.domain == "jumbo.com"
+    assert ins.usual_price == 0.86 and ins.under_pct == 19, "against the checks before the latest"
+    assert ins.trend == "falling" and ins.best_domain == "ah.nl" and ins.avg_30d == 0.70
+    assert not empty.points and empty.trend == "n/a" and empty.last is None and empty.under_pct is None
 
 
 def test_shop_breakdown(session_factory):
     execute_run(session_factory, FakeSearchClient(seed=4), now=NOW)
     with session_factory() as s:
         item = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
-        stats = retailer_breakdown(s, item.id, "unit")
-        assert stats and stats == sorted(stats, key=lambda r: (r.min_price, -r.wins))
-        assert all(r.n_offers >= 1 and r.last_seen for r in stats)
+        stats = shop_breakdown(s, item.id, "unit")
+        assert stats and stats == sorted(stats, key=lambda r: (r.last, r.low))
+        assert all(r.low <= r.last and r.last_seen == NOW for r in stats)
+
+
+class Shelf:
+    """Finds exactly these offers, one batch per check."""
+
+    def __init__(self, **offers):
+        self.offers = offers
+
+    def search_group(self, group, settings, today):
+        found = GroupSearchResult(group.index, "fake", tokens=30000, lookups=["search: x", "page: https://www.ah.nl/1"])
+        for item in group.items:
+            offers = self.offers.get(item.name.split()[0], [])
+            found.results.append(ItemResult(item_id=item.id, status="found" if offers else "not_found", offers=offers))
+        return found
+
+
+def offer(url, price, pack, **more):
+    return Offer(
+        retailer_domain="ah.nl", title="Page", url=url, price=price, pack_quantity=pack, confidence=0.8, **more
+    )
+
+
+def test_a_deal_shows_its_shops_and_the_look_back_adds_up(session_factory):
+    with session_factory() as s:
+        towels = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        towels.target_price = towels.target_unit_price = None
+        _add_points(s, towels.id, [0.90, 0.88, 0.86])
+    offers = [
+        offer("https://www.ah.nl/1", 4.00, 8, seen_on="page"),
+        offer("https://www.jumbo.com/1", 9.60, 12),
+        offer("https://www.jumbo.com/2", 6.00, 8),
+        offer("https://www.kruidvat.nl/1", 7.00, 8),
+        offer("https://www.bol.com/1", 8.00, 8),
+        offer("https://www.example.org/1", 1.00, 8),
+        offer("ah.nl.example.org/2", 1.00, 8),
+    ]
+    execute_run(session_factory, Shelf(Kitchen=offers), now=NOW)
+    with session_factory() as s:
+        (card,) = deal_cards(s, live_deals(s, NOW))
+        assert [(o.domain, o.value) for o in card.offers] == [
+            ("ah.nl", 0.5),
+            ("jumbo.com", 0.75),
+            ("kruidvat.nl", 0.875),
+        ]
+        assert card.unit == "roll" and card.deal.usual == 0.88 and card.saving == 3.04 and card.is_lowest
+        assert card.checks == 4 and card.low.best == 0.86 and not card.on_target
+        assert card.width(0.5) < card.width(card.deal.usual) < 100
+        apply_action(s, s.get(Item, card.item.id), "bought", Settings())
+        back = look_back(s, past_deals(s, NOW.date()))
+        assert len(back.bought) == 1 and round(back.saved, 2) == 3.04 and back.left == 0
+        assert back.checks == 4 and back.tokens_per_check == back.tokens[-1][1] and back.shops_with_price >= 4
+        assert back.cheapest[0] == ("ah.nl", 4)
+
+
+def test_a_price_without_its_pack_is_not_held_against_a_unit_price(session_factory):
+    with session_factory() as s:
+        towels = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        towels.target_price = 5.0
+        _add_points(s, towels.id, [0.90, 0.88, 0.86])
+    execute_run(session_factory, Shelf(Kitchen=[offer("https://www.ah.nl/1", 4.00, None)]), now=NOW)
+    with session_factory() as s:
+        (card,) = deal_cards(s, live_deals(s, NOW))
+        assert card.unit is None and card.deal.value == 4.00 and card.on_target
+        assert card.saving is None and (card.deal.usual is None or card.deal.usual > 1), "never 4.00 against 0.88"
 
 
 def test_charts():
-    pts = [(NOW - timedelta(days=7 * i), 1.0 + 0.1 * i) for i in range(4)]
-    html = line_chart(
-        [Series("Best", pts), Series("Avg", [(d, v * 1.2) for d, v in pts])],
-        chart_id="c1",
-        title="T",
-        unit_suffix="/roll",
-    )
-    assert (
-        html.count("<path") == 2
-        and html.count("<circle") == 8
-        and "viz-legend" in html
-        and 'class="viz-data"' in html
-        and "viz-crosshair" in html
-    )
-    assert "€1.00/roll" in html or "€1.20/roll" in html  # sparse end labels carry the unit
-    single = line_chart([Series("Best", [pts[0]])], chart_id="c2", title="T")
-    assert "<path" in single and "viz-legend" in single
-    assert line_chart([], chart_id="c3", title="T").startswith("<p")
-    assert "<svg" in sparkline([1, 2, 1.5]) and "-" in sparkline([1])
-    assert nice_ticks(0.61, 0.93) == [0.6, 0.7, 0.8, 0.9, 1.0]
-    assert nice_ticks(10, 10) == [10.0, 11.0] or nice_ticks(10, 10)[0] == 10.0
+    points = [(NOW - timedelta(days=7 * i), 1.0 + 0.1 * i) for i in range(4)][::-1]
+    chart = price_chart(points, 1.25, lambda v: f"€{v:.2f}")
+    assert chart.count("<path") == 1 and chart.count("<circle") == 4 and 'class="usual"' in chart
+    assert "now €1.00, usually €1.25" in chart and "14/09/2026: €1.00" in chart
+    single = price_chart(points[-1:], None, lambda v: "<b>")
+    assert "<circle" in single and 'class="usual"' not in single and "<b>" not in single, "text is escaped"
+    many = price_chart([(NOW + timedelta(days=i), 2.0) for i in range(60)], 2.0, str)
+    assert many.count("<circle") == 1, "only the latest price has a dot"
+    bars = token_bars([(NOW, 40000), (NOW + timedelta(days=1), 20000)])
+    assert bars.count("<rect") == 2 and "14/09 40k, 15/09 20k" in bars

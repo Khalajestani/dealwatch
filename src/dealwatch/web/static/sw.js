@@ -1,5 +1,5 @@
 // Caches the icons only. Pages always come from the network, so prices are never stale.
-const CACHE = "dealwatch-static-v1";
+const CACHE = "dealwatch-static-v2";
 const ASSETS = ["/static/icon-192.png", "/static/icon-512.png", "/apple-touch-icon.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {

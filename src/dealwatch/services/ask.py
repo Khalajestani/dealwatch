@@ -22,7 +22,7 @@ from ..models import ChatMessage, Item, Observation, utcnow
 from ..queries import last_complete_run, latest_best_offers, live_deals
 from ..settings import Settings
 from .claude import Claude, Unavailable
-from .insights import item_insight
+from .insights import item_insights
 from .planner import is_due
 from .similar import find_similar
 from .tool import Tool, tool
@@ -38,10 +38,10 @@ EFFORT = {"haiku": "low", "sonnet": "medium", "opus": "medium"}
 
 def _status(item: Item, now: datetime, settings: Settings) -> str:
     if item.status == "bought":
-        return f"bought for good on {local_date(item.bought_at, settings.timezone)}, in Purchased"
+        return f"bought for good on {local_date(item.bought_at, settings.timezone)}, under Bought for good"
     if not item.active:
         return "paused"
-    if item.snooze_until and item.snooze_until > now:
+    if item.snoozed(now):
         return f"bought, snoozed until {local_date(item.snooze_until, settings.timezone)}"
     return "due for the next check" if is_due(item, now, settings) else "waiting"
 
@@ -125,7 +125,7 @@ def make_tools(session: Session, settings: Settings) -> list[Tool]:
             item_id: The item's id from the list.
         """
         item = get(item_id)
-        ins = item_insight(session, item, utcnow())
+        ins = item_insights(session, [item], settings, utcnow())[item.id]
         cur = settings.currency
         lines = [
             _line(item),
@@ -135,12 +135,13 @@ def make_tools(session: Session, settings: Settings) -> list[Tool]:
             f"notes: {item.notes}",
             f"product link: {item.reference_url}",
         ]
-        if ins.n_points:
+        if ins.points:
             lines += [
-                f"checks with prices: {ins.n_points} since {local_date(ins.first_seen, settings.timezone)}",
+                f"checks with prices: {len(ins.points)} since {local_date(ins.points[0].at, settings.timezone)}",
                 f"latest best: {per_unit(ins.last.best, ins.unit, cur)} at {ins.last.domain}",
-                f"lowest ever: {per_unit(ins.low, ins.unit, cur)} on {local_date(ins.low_at, settings.timezone)} at {ins.low_domain}",
-                f"30-day average of best prices: {per_unit(ins.avg_30d, ins.unit, cur)}, trend {ins.trend}",
+                f"lowest ever: {per_unit(ins.low.best, ins.unit, cur)} on {local_date(ins.low.at, settings.timezone)} at {ins.low.domain}",
+                f"usual: {per_unit(ins.usual_price, ins.unit, cur)}, 30-day average of best prices: "
+                f"{per_unit(ins.avg_30d, ins.unit, cur)}, trend {ins.trend}",
                 f"cheapest most often at: {ins.best_domain}",
             ]
         offers = session.scalars(
@@ -266,8 +267,8 @@ def make_tools(session: Session, settings: Settings) -> list[Tool]:
 
     @tool
     def item_action(item_id: int, action: Action) -> str:
-        """A quick action on an item: bought (a refill, snoozes it), already_bought (a one-off, moves it to Purchased
-        for good), undo_bought (back from Purchased), pause, resume, unsnooze, or check_next (check it in the next
+        """A quick action on an item: bought (a refill, snoozes it), already_bought (a one-off, moves it to Bought
+        for good), undo_bought (back from there), pause, resume, unsnooze, or check_next (check it in the next
         price check).
 
         Args:

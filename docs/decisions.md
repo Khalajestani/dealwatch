@@ -188,7 +188,7 @@ the usual cases. ENDUR∆NCE and TOOL·E work the same way.
 
 ## D27. A mobile-first redesign: a quiet status line, alerts, what is watched (16/10/2026)
 
-Its home page and tab bar are replaced by D29. The owner found the dashboard and the overall UI hard to read on the
+Its home page and tab bar are replaced by D29, its look and category tints by D30. The owner found the dashboard and the overall UI hard to read on the
 phone (R3). Home is now one status line for the last check (a green dot when it went well, red with the reason when it
 failed, Check now beside it), then the alerts (deals, price drops), then Watching: the active items, the next to be
 checked first. The four stat tiles are gone; their numbers are in the Watching count and the status line. Lists are
@@ -210,8 +210,7 @@ the footer to the Tracker page.
   the surface so both themes read. Fields use 16 px text so the iPhone does not zoom in, and buttons are at least
   42 px high.
 
-To change: the parts are in `style.css` and `_macros.html`; the home page's choices are in `home.html` and the
-`home` route.
+To change: the item form is in `_macros.html`; the rest is in D30.
 
 ## D28. The check at 02:30; bought for good next to bought for now (17/10/2026)
 
@@ -224,7 +223,7 @@ To change: the parts are in `style.css` and `_macros.html`; the home page's choi
   Check now run only when used), and each check logs its start and end in local time.
 - **Two kinds of bought.** Refills (toilet paper, detergent, kitchen towels) are bought again: Bought it skips them
   for 60 days (was 30). One-offs (a charger) are done: Already bought sets `status` to `bought` with `bought_at`, and
-  the item is no longer checked or reported, but never deleted: it waits in Purchased with Undo. The one-click button
+  the item is no longer checked or reported, but never deleted: it waits under Bought for good with Undo. The one-click button
   in the lists follows the category (`models.REFILL_CATEGORIES`); the item page and Ask offer both.
 - **No mail digest to put the action in**: there are none (D23). The lists on Home and Items carry it instead.
 
@@ -246,7 +245,7 @@ or nearly twice the cheapest offer of the same check and 1 was an unsure "vanaf"
 - **Fewer runs, shorter instructions.** Small categories share a batch and items due within 2 days ride along; a check
   with nothing due does nothing and leaves no row. The instruction text per run is a fifth shorter; Claude opens a page
   only to confirm a likely deal, and an offer not confirmed that way says so on its card. Tokens are kept per check.
-- **Four pages instead of seven**: Deals, List, Add, History, with Ask, Shops and Settings under More. The Tracker, the
+- **Four pages instead of seven**: Deals, List, Add, History (Today and Past since D30), with Ask, Shops and Settings under More. The Tracker, the
   Checks pages, the report per check, the price drops, Watching on Home and the score are gone: the same facts are on
   the item page and in History.
 - **What is kept for later**: price points, offers and deals, all with CSV exports. A deal row holds the offer, the
@@ -257,3 +256,29 @@ longer interval would miss exactly those.
 
 To change: the percentages in Settings; the rule in `pricing.assess_offer`; `QUIET` in `deals.py`; `RIDE_ALONG` in
 `planner.py`.
+
+## D30. The look: tiles on top, one card, swipe it away; colour Sea (29/12/2026)
+
+The owner turned the first three designs down as too much, then picked in rounds of previews: one deal at a time, a
+glance at all of them, tiles with the chosen one joined to its card, and last the colour, Sea.
+[design-style.md](design-style.md) has the look itself.
+
+- **Today shows one deal fully and the rest as tiles.** The shops are on the card before any click: up to three, one
+  offer each, as bars against the usual price. For that Claude records up to 3 offers per item, one per shop (was 2 in
+  all, often the same shop twice).
+- **A decision is a swipe or a button, always with Undo.** Left is Not now, right is bought. A second quick tap does not
+  hit the next card, and the message is not shown again when the page is refreshed.
+- **Past answers "was it worth it"**: saved, passed on, shops, searches and tokens, folded away until tapped. A saving is
+  the usual price of that moment minus what was paid, for the pack on offer.
+- **Gone**: category colours, sparklines, the chart crosshair and its script, the cards per deal. The search and chips on
+  List appear from 7 items on.
+- **Compare like with like.** A deal keeps whether its usual price is per unit or per pack (`usual_basis`). An offer
+  without a pack size used to be set against a price per roll.
+- **The shop is what the address says.** An offer needs a full web address, and the shop filter reads it from there. An
+  address without https:// used to fall back to the shop the model named, which passed the filter.
+- **Check now leaves out what was just bought.** It used to search refills that are skipped for 60 days.
+- **An expired sign-in brings you back to the page** a button was pressed on; it used to end on an error.
+- **Undo of a purchase also takes back its date**; before, the item still said it was bought today.
+
+To change: colours and sizes at the top of `style.css`; how a swipe feels in `spring`, `project` and `drag` in `app.js`;
+`SHOPS_ON_A_CARD` in `insights.py`; `FILTERS_FROM` in `web/app.py`.

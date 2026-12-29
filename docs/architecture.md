@@ -30,8 +30,9 @@ process-wide lock. Everything that talks to Claude goes through `services/claude
 - **Observation**: one offer: shop, title, URL, price, regular price, pack quantity, unit, unit price, promotion,
   validity, confidence, evidence, `verified` (Claude read the price on the shop's page and the app saw that page
   opened), plus the assessment (`baseline_price`, `discount_pct`, `under_target`, `is_deal`, `reasons`: one sentence).
-- **Deal**: a deal from its first to its last sighting, with a copy of the offer, the usual price of that moment and
-  what became of it: `status` open, dismissed (Not now) or bought, `decided_at`, `ended_at`. `passed_price` is what it
+- **Deal**: a deal from its first to its last sighting, with a copy of the offer, the usual price of that moment
+  (`usual_basis` says whether it is per unit or per pack; `value`, `usual` and `saving` compare on that footing) and what
+  became of it: `status` open, dismissed (Not now) or bought, `decided_at`, `ended_at`. `passed_price` is what it
   cost when you last said Not now. This is the lasting record for later analysis.
 - **PricePoint**: one per (item, check) with offers: min, average, median and max per pack and per unit, the best
   offer, promotion and deal counts. The tracked series behind the usual price, the charts and the exports.
@@ -49,7 +50,8 @@ process-wide lock. Everything that talks to Claude goes through `services/claude
 2. Batches run one after another (D16). `ClaudeSearchClient.search_group` starts one Claude Code run with the
    batch as JSON, WebSearch and WebFetch held by a `WebPolicy` (D19), and one tool, `record_item` (D18). A reached
    plan limit or a failed sign-in stops the remaining batches.
-3. `_persist_group`: drops offers whose URL is outside the batch's shops or from a blocked shop, stores the rest
+3. `_persist_group`: drops offers whose URL is outside the batch's shops or from a blocked shop (the shop is
+   read from the address, never from what the model calls it), stores the rest
    with unit prices, writes RunItems and updates `last_checked_at`. Items a failed batch did not get to are errors.
 4. `deals.assess_run`: per offer, the usual price (`pricing.baseline_for_item`: median of the best price per check over
    the window, strictly before this check) and `pricing.assess_offer` decide; then the deal of each checked item is
@@ -89,21 +91,30 @@ function with a docstring into a tool whose arguments are validated before it ru
 
 ## Insights and charts
 
-`services/insights.py` derives per-item statistics from price points on demand (basis, series, last and previous,
-lowest ever, 30-day average, trend) and the per-shop breakdown. `web/charts.py` renders inline SVG; `static/tracker.js` adds the hover crosshair.
+`services/insights.py` derives everything from the stored rows, on demand: `item_insights` (series, usual price before
+the latest check, lowest, 30-day average, trend), `shop_breakdown`, `deal_cards` (a live deal with the other shops of the
+same check, its saving, whether it is the lowest so far) and `look_back` (the numbers on Past). `web/charts.py` draws the
+price per check and the tokens per check as inline SVG, coloured by `style.css`; each dot has a title with its price.
 
 ## Web (`web/app.py`, `security.py`)
 
-Server-rendered Jinja pages, plain forms, a few enhancements in `static/app.js` (confirm prompts, busy state, the
-mic, the remembered model picker, live similar items, the More menu, the service worker). `style.css` holds the
-colour tokens for both themes and the parts every page is made of: list rows with a category tile, cards, badges,
-the segmented switch, the phone tab bar. `_macros.html` has the one item form (`item_form`, for adding and editing)
-and the shared bits (`tile`, `next_check`, `bought_button`). The pages: Deals (`/`, `home.html`), List (`/items`), Add,
-History (`/history`), Ask, Shops, Settings. `POST /deals/{id}` takes dismiss or restore and answers with a message that
-carries Undo. How prices, packs and times read is in `formatting.py`. A page with a check running refreshes itself every
-20 seconds. The content security policy allows
-scripts from the app only, so there are no inline handlers. `security.install` adds the login, the same-origin check
-for state-changing requests and the headers.
+Server-rendered Jinja pages and plain forms: Today (`/`, `/?deal=ID` opens one, `today.html`), List (`/items`), Past
+(`/past`), Add, Ask, Shops, Settings. `_macros.html` has the one item form (`item_form`, for adding and editing) and the
+shared parts (`pic`, `action`, `talk_box`). How prices, packs, dates and times read is in `formatting.py`.
+`POST /deals/{id}` takes dismiss or restore, `POST /deals/restore` brings back all that is set aside; the answer is the
+next page with a message that carries Undo. A page with a check running refreshes itself every 20 seconds.
+
+`style.css` starts with the colour tokens of both themes; the look is recorded in [design-style.md](design-style.md).
+`static/app.js` adds what makes it quick, and every page works without it:
+
+- **Today**: the tile background and the card move on springs that can be caught at any moment. A swipe or button sends
+  the form of the card with `fetch`, and the `<main>` of the page that comes back replaces the one on screen, so the app
+  decides what is shown and there is no second copy of the rules in the browser. Without a connection the card returns.
+- Elsewhere: confirm prompts, the busy state, the mic, the remembered model picker, live similar items, the service worker.
+
+The addresses of `style.css` and `app.js` carry a hash of their content (`asset`), so a device never mixes a new page
+with an old style. The content security policy allows scripts from the app only, so there are no inline handlers.
+`security.install` adds the login, the same-origin check for state-changing requests and the headers.
 
 ## Migrations (`migrate.py`)
 

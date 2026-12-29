@@ -9,55 +9,41 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Dealwatch">
-<meta name="theme-color" content="#eaedff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0e1119" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#e1eaee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1416" media="(prefers-color-scheme: dark)">
 {% block head %}{% endblock %}
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="{{ asset('style.css') }}">
 </head>
-<body>
+<body class="{% block body %}{% endblock %}">
 {% include "_icons.html" %}
-{% set more_pages = {'ask': ('/ask', 'message', 'Ask'), 'retailers': ('/retailers', 'store', 'Shops'), 'settings': ('/settings', 'sliders', 'Settings')} %}
-<header class="topbar">
-  <div class="topbar-in">
-    <a class="brand" href="/"><span class="brand-mark">{{ icon('tag') }}</span>Dealwatch</a>
-    {% if nav is defined %}
-    <nav class="topnav" aria-label="Main">
-      <a href="/" class="{{ 'active' if nav == 'home' }}">{{ icon('tag', 'sm') }} Deals</a>
-      <a href="/items" class="{{ 'active' if nav == 'items' }}">{{ icon('list', 'sm') }} List</a>
-      <a href="/history" class="{{ 'active' if nav == 'history' }}">{{ icon('chart', 'sm') }} History</a>
-      {% for key, (href, ic, label) in more_pages.items() %}<a href="{{ href }}" class="{{ 'active' if nav == key }}">{{ icon(ic, 'sm') }} {{ label }}</a>{% endfor %}
-    </nav>
-    {% endif %}
-    {% block header_actions %}
-    <div class="top-actions">
-      {% if run_active %}<a class="badge running" href="/">{{ icon('refresh', 'sm') }} checking prices</a>{% endif %}
-      {% if not claude_ready %}<span class="badge danger" title="See docs/assistant.md">{{ icon('alert', 'sm') }} Claude not connected</span>{% endif %}
-      <a class="btn primary small hide-mobile" href="/items/new">{{ icon('plus', 'sm') }} Add item</a>
-    </div>
-    {% endblock %}
-  </div>
+{% if nav is defined %}
+<header class="bar">
+  {% block bar %}<span class="muted">{{ now|localday(tz) }}</span>{% endblock %}
+  <button type="button" class="icon-btn" popovertarget="more" aria-label="More">{{ icon('more') }}</button>
 </header>
+{% endif %}
 <main>
-  {% if msg %}<div class="flash ok" role="status">{{ icon('check', 'sm') }} <span>{{ msg }}</span>
-    {%- if undo %}<form method="post" action="{{ undo.address }}"><input type="hidden" name="action" value="{{ undo.action }}"><input type="hidden" name="next" value="{{ undo.next }}"><button type="submit" class="small">Undo</button></form>{% endif %}</div>{% endif %}
-  {% if err %}<div class="flash err">{{ icon('alert', 'sm') }} {{ err }}</div>{% endif %}
+  {% if msg %}<div class="toast" role="status"><span>{{ msg }}</span>
+    {%- if undo %}<form method="post" action="{{ undo.address }}" data-undo><input type="hidden" name="action" value="{{ undo.action }}"><input type="hidden" name="next" value="{{ undo.next }}"><button type="submit">Undo</button></form>{% endif %}</div>{% endif %}
+  {% if err %}<div class="notice bad" role="alert">{{ icon('alert') }}<div>{{ err }}</div></div>{% endif %}
   {% block content %}{% endblock %}
 </main>
 {% if nav is defined %}
-<nav class="tabbar" aria-label="Main">
-  <a href="/" class="{{ 'active' if nav == 'home' }}">{{ icon('tag') }}<span>Deals</span></a>
-  <a href="/items" class="{{ 'active' if nav == 'items' }}">{{ icon('list') }}<span>List</span></a>
-  <a href="/items/new" class="tab-add" aria-label="Add item">{{ icon('plus') }}<span>Add</span></a>
-  <a href="/history" class="{{ 'active' if nav == 'history' }}">{{ icon('chart') }}<span>History</span></a>
-  <details class="tab-more {{ 'active' if nav in more_pages }}" data-close-outside>
-    <summary>{{ icon('more') }}<span>More</span></summary>
-    <div class="more-menu">
-      {% for key, (href, ic, label) in more_pages.items() %}<a href="{{ href }}" class="{{ 'active' if nav == key }}">{{ icon(ic) }} {{ label }}</a>{% endfor %}
-    </div>
-  </details>
+<nav class="tabs" aria-label="Main">
+  {% for key, href, label in [('today', '/', 'Today'), ('items', '/items', 'List'), ('past', '/past', 'Past'), ('add', '/items/new', 'Add')] -%}
+  <a href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
 </nav>
+<div id="more" class="sheet" popover>
+  <div class="grab"><div><h2>More</h2><button type="button" class="icon-btn" popovertarget="more" popovertargetaction="hide" aria-label="Close">{{ icon('x') }}</button></div></div>
+  <form method="post" action="/runs/start"><input type="hidden" name="next" value="/">
+    <button type="submit" class="link"{% if run_active or not claude_ready %} disabled{% endif %}>{{ icon('refresh') }}<span>Check now<small>{{ 'A check is running' if run_active else ('What is due, or everything when nothing is' if claude_ready else 'Claude is not connected: see docs/assistant.md') }}</small></span></button>
+  </form>
+  {% for key, href, symbol, label, what in [('ask', '/ask', 'message', 'Ask', 'A question about prices or your list'), ('retailers', '/retailers', 'store', 'Shops', 'Where to look, and where never to'), ('settings', '/settings', 'sliders', 'Settings', 'What counts as a deal, when to check')] -%}
+  <a class="link" href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ icon(symbol) }}<span>{{ label }}<small>{{ what }}</small></span></a>
+  {% endfor %}
+</div>
 {% endif %}
-<script src="/static/tracker.js" defer></script>
-<script src="/static/app.js" defer></script>
+<script src="{{ asset('app.js') }}" defer></script>
 </body>
 </html>

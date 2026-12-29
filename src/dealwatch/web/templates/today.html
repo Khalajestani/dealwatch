@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pic with context %}
+{% block title %}Dealwatch{% endblock %}
+{% block head %}{% if run_active %}<meta http-equiv="refresh" content="20">{% endif %}{% endblock %}
+{% block body %}today{% endblock %}
+{% block bar %}
+{# The date and, quietly, the last check: only a check that failed stands out. #}
+<span class="muted status">{{ now|localday(tz) }}
+  {%- if run_active %}<i class="dot busy"></i>checking prices
+  {%- elif last_run %}<i class="dot {{ last_run.status }}"></i>{{ 'check failed' if last_run.status == 'failed' else 'checked' }} {{ last_run.started_at|friendly(tz, now, last_run.started_at|localdate(tz) == now|localdate(tz)) }}{% endif %}</span>
+{% endblock %}
+{% set currency = settings.currency %}
+
+{% block content %}
+{% if last_run and last_run.status == 'failed' and not run_active %}<div class="notice bad">{{ icon('alert') }}<div>The last check did not work. {{ last_run.error or '' }}</div></div>{% endif %}
+{% if not claude_ready %}<div class="notice">{{ icon('alert') }}<div>Claude is not connected, so prices are not checked. The steps are in docs/assistant.md; everything else works.</div></div>
+{% elif item_count and not enabled_retailers %}<div class="notice">{{ icon('alert') }}<div>No shop is enabled, so a check has nowhere to look. <a href="/retailers">Enable a few shops</a>.</div></div>{% endif %}
+
+{% if cards %}
+<h1>{{ cards|length|in_words }} deal{{ 's' if cards|length != 1 }} worth a look</h1>
+{# The tiles on top; the chosen one and its card below are one piece. app.js moves it and lets you swipe the card. #}
+<nav class="strip" aria-label="Deals"><i class="tab"></i>
+  {% for card in cards %}{% set deal = card.deal %}
+  <a class="tile" href="/?deal={{ deal.id }}" data-deal="{{ deal.id }}" draggable="false"{% if deal.id == chosen %} aria-current="true"{% endif %}>
+    {{ pic(card.item) }}
+    <b class="num">{% if deal.discount_pct and deal.discount_pct >= 1 %}{{ deal.discount_pct|round|int }}% off{% else %}On target{% endif %}</b>
+    <span class="name">{{ card.item.name }}</span>
+  </a>
+  {% endfor %}
+  {% if cards|length == 1 %}<p class="rest">Nothing else today.{% if next_check %} Next check {{ next_check|friendly(tz, now, false) }}.{% endif %}</p>{% endif %}
+</nav>
+<div class="swipe">
+  <div class="under" aria-hidden="true"><span>Bought</span><span>Not now</span></div>
+  {% for card in cards %}
+  {% set deal, item, other = card.deal, card.item, loop.nextitem or loop.previtem %}
+  {% set next = '/?deal=%d'|format(other.deal.id) if other else '/' %}
+  <article class="deal" id="deal-{{ deal.id }}"{% if deal.id != chosen %} hidden{% endif %}>
+    <div class="body">
+      <h2><a href="/items/{{ item.id }}">{{ item.display_name }}</a></h2>
+      <p class="big num">{{ deal.value|amount(card.unit, currency) }} <small>{{ card.unit|per_words if card.unit else deal.pack_quantity|pack(deal.unit) if deal.pack_quantity }}</small></p>
+      <p class="say num">
+        {%- if card.saving %}<b>Saves {{ card.saving|money(currency) }}</b>, {{ 'until ' ~ deal.valid_until.strftime('%d/%m') if deal.valid_until else 'no end date' }}.{% if card.on_target %} At your target price.{% endif %}
+        {%- else %}<b>{{ deal.reason or 'A good price' }}</b>.{% if deal.valid_until %} Until {{ deal.valid_until.strftime('%d/%m') }}.{% endif %}{% endif %}
+        {%- if card.is_lowest %} Lowest in {{ card.checks }} checks.{% elif card.low %} Lowest was {{ card.low.best|amount(card.unit, currency) }} on {{ card.low.at|localdate(tz) }}.{% endif %}
+        {%- if deal.passed_price %} You passed at {{ deal.passed_price|per_unit(deal.unit if deal.unit_price is not none else none, currency) }}.{% endif %}</p>
+      <div class="ladder num" role="radiogroup" aria-label="Shops">
+        {% for offer in card.offers %}
+        <label>
+          <input type="radio" name="shop-{{ deal.id }}" value="{{ offer.url }}" data-shop="{{ shop(offer.domain) }}"{% if loop.first %} checked{% endif %}>
+          <span><span class="who"><strong>{{ shop(offer.domain) }}</strong> <small>
+            {%- if offer.pack_quantity %}{{ offer.pack_quantity|pack(deal.unit) }}{% if offer.promo_text %}, {% endif %}{% endif %}{{ offer.promo_text or '' }}{% if not offer.verified %}{{ ', ' if offer.pack_quantity or offer.promo_text }}check price{% endif %}</small></span><span class="gauge" style="--w:{{ card.width(offer.value) }}%"></span></span>
+          <span class="amt"><b>{{ offer.value|amount(card.unit, currency) }}</b>{% if card.unit and offer.pack_quantity != 1 %}<small>{{ offer.price|money(currency) }} in all</small>{% endif %}</span>
+        </label>
+        {% endfor %}
+        {% if deal.usual %}<div class="mark" style="--at:{{ card.width(deal.usual) / 100 }}"><span>usual {{ deal.usual|amount(card.unit, currency) }}</span></div>{% endif %}
+      </div>
+    </div>
+    <div class="decide">
+      <form method="post" action="/deals/{{ deal.id }}" data-side="left"><input type="hidden" name="action" value="dismiss"><input type="hidden" name="next" value="{{ next }}"><button type="submit" class="btn plain">Not now</button></form>
+      <a class="btn main" href="{{ deal.url }}" target="_blank" rel="noopener">Open {{ shop(deal.retailer_domain) }}</a>
+      <form method="post" action="/items/{{ item.id }}/action" data-side="right"><input type="hidden" name="action" value="{{ 'bought' if item.is_refill else 'already_bought' }}"><input type="hidden" name="next" value="{{ next }}"><button type="submit" class="btn text">I bought it</button></form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+
+{% elif not item_count %}
+<div class="done">
+  <h1>What shall we watch?</h1>
+  <p>Add what you buy often or want at the right price. Dealwatch looks for you and only speaks up for a real deal.</p>
+  <p><a class="btn main" href="/items/new">Add an item</a></p>
+  <form method="post" action="/seed-samples"><button type="submit" class="btn text">Try it with sample items</button></form>
+</div>
+{% else %}
+<div class="done">
+  <h1>{{ 'That is all for today' if last_complete else 'No prices yet' }}</h1>
+  <p>{% if watched_count %}{{ 'Your' if last_complete else 'Deals show up here after the first checks. Your' }} {{ watched_count }} item{{ 's are' if watched_count != 1 else ' is' }} being watched.{% if next_check %} The next check is {{ next_check|friendly(tz, now) }}.{% endif %}{% else %}Every item on your list is paused or bought.{% endif %}</p>
+  {% if set_aside %}<form method="post" action="/deals/restore"><button type="submit" class="btn plain">Bring back {{ set_aside }} set aside</button></form>
+  {% elif not last_complete and claude_ready and watched_count and not run_active %}<form method="post" action="/runs/start"><button type="submit" class="btn main">Check now</button></form>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

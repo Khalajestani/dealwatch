@@ -22,7 +22,7 @@ app on the iPhone. Claude runs on your Claude plan: no API key, nothing billed p
   comparable), and waiting for a target price on wish-list items. Where it does not: items whose price barely moves.
 - **It uses your plan's allowance.** A batch of up to 6 items is one Claude run of one to three minutes with a handful of
   searches. Items due around the same day are checked together, and on a day with nothing due Claude is not started
-  at all. History shows what each check used. If the plan's limit is reached, the check stops and the rest waits.
+  at all. Past shows what each check used. If the plan's limit is reached, the check stops and the rest waits.
 - **Supermarket offers are structured data**: reading them directly is the top item on the [roadmap](docs/roadmap.md).
 
 ## How it works
@@ -43,20 +43,22 @@ Details: [architecture](docs/architecture.md) · [decisions](docs/decisions.md) 
 
 ## Using it
 
-On a phone the tab bar at the bottom has Deals, List, Add, History and More (Ask, Shops, Settings); on a wider screen
-the same pages are along the top.
+Four tabs: Today, List, Past and Add, at the bottom on a phone and along the top on a wider screen. The three dots
+hold Check now, Ask, Shops and Settings. Light or dark follows the device.
 
-**Deals** is the page to open now and then. One quiet line says when prices were checked and when they are next. Under
-it is a card per deal: the price, how far under its usual price, until when, and three choices:
+**Today** is the page to open now and then. The line on top says when prices were last checked. Each deal is a tile;
+tap one and its card opens below it: the price, what it saves, until when, how it compares with every earlier check, and
+up to three shops as bars against the usual price. Tap a shop to open that one instead. Then:
 
 - **Open** goes to the offer at the shop.
-- **Not now** puts it away. It comes back when the price drops another 5% (Settings), with the price you passed at, or
-  when a new offer starts after this one ended. Undo is in the message that follows, Bring back under Not now.
-- **Bought** (the tick) skips a refill for 60 days, or moves a one-off to Purchased.
+- **Not now**, or swipe the card left, puts it away. It comes back when the price drops another 5% (Settings), with the
+  price you passed at, or when a new offer starts after this one ended.
+- **I bought it**, or swipe right, skips a refill for 60 days, or moves a one-off to Bought for good.
 
-No cards means nothing is worth buying right now.
+Undo is in the message that follows. "That is all for today" means nothing is worth buying right now; what you set aside
+can be brought back there or on Past.
 
-**Add item**: "Say it or snap it": type or tap the mic and say what to watch ("Page toilet paper 24 rolls, buy
+**Add**: "Say it or snap it": type or tap the mic and say what to watch ("Page toilet paper 24 rolls, buy
 under 30 cents a roll"), add a photo of the pack, or paste a product link. Claude fills in a review card: name,
 brand, category, priority, pack and unit, Dutch search hints, any target you named. Nothing is saved until you
 press Add item, and likely duplicates are pointed out. "Type it in" is the same form by hand, and Edit on an item
@@ -68,22 +70,25 @@ usual?", "I bought toilet paper today", "Watch Dreft dishwasher tablets, I need 
 history, add, change, and mark items bought (a refill), already bought (a one-off), paused, resumed or due for the
 next check. It cannot delete.
 
-**List**: search, a category and status chips with counts (deals, next check, waiting, no price yet, snoozed, paused), with
-each item's latest price per unit and a small line of how it moved. An item page has its price now, usual and lowest,
-the chart, its deals so far, the prices by shop and every offer seen. Actions: Bought it (a refill: skipped for 60
-days), Already bought (a one-off: moved to Purchased for good), Check next time, Pause, Edit; Delete is on the Edit
-page. The tick on the list is Bought it for household, personal care, groceries, health and pets & baby items, Already
-bought for the rest. **Purchased**, folded away under the list, keeps what was bought for good with the date and its
-history; Undo puts an item back.
+**List**: every item with its latest price per unit and how far that is under or over the usual one. From 7 items on
+there is a search, a category filter and chips with counts (deals, next check, waiting, no price yet, snoozed, paused).
+An item page has its price now, usual and lowest, the chart, the prices by shop, its deals so far and every offer seen.
+Actions: Bought it (a refill: skipped for 60 days), Already bought (a one-off: moved to Bought for good), Check next
+time, Pause, Edit; Delete is on the Edit page. The tick on the list is Bought it for household, personal care,
+groceries, health and pets & baby items, Already bought for the rest. **Bought for good**, folded away under the list,
+keeps what was bought with the date and its history; Undo puts an item back.
 
-**History**: every past deal with its price, how good it was and what became of it (bought, not now, ended). Under it,
-folded away, the last checks: what each found, searched and used. The CSV links for a spreadsheet are at the bottom.
+**Past**: what you bought and about what it saved. Tap it for the numbers: the saving per purchase and what was left on
+the table, how many shops, searches and prices there were, who is cheapest most often, and the tokens per check. Then
+what is set aside, every past deal with what became of it (bought, not now, ended) and, folded away, the last checks:
+what each found, searched and used. The CSV links for a spreadsheet are at the bottom.
 
 **Shops**: each shop is enabled (searched), disabled (temporarily off) or blocked (never used; offers from it
 are dropped). Category tags limit a shop to the batches where it makes sense. Settings, Search mode switches between
 enabled shops only (default) and the open web minus blocked shops.
 
-**Checks** run daily at 02:30. Check now on the Deals page takes what is due, or everything when nothing is.
+**Checks** run daily at 02:30. Check now, under the three dots, takes what is due, or everything that is
+watched when nothing is.
 
 **Settings**: model and effort, search mode, batch size and caps, from how much off you hear about a deal, baseline
 window, check intervals, locale, schedule. Everything has inline help.
@@ -139,13 +144,13 @@ src/dealwatch/
     runner.py       a price check from plan to deals
     pricing.py      unit prices, usual price, what counts as a deal, price points
     deals.py        the life of a deal: open, not now, back, bought, ended
-    insights.py     per-item statistics, per-shop breakdown
+    insights.py     per-item statistics, the card of a deal, the look back
     extract.py      smart entry: words, photo or link to a draft item
     ask.py, ask.md  the Ask page's turn, snapshot and tools
     similar.py      duplicate detection
     scheduler.py    the daily check and the nightly backup
-  web/              app.py (routes), templates, static (style.css, app.js, tracker.js, PWA files), charts.py
+  web/              app.py (routes), templates, static (style.css, app.js, PWA files), charts.py
 tests/              pytest, with stand-ins for Claude (conftest.py)
 deploy/             dealwatch/ (compose, make-env.sh), proxy/ (site file), ship.sh
-docs/               requirements, decisions, architecture, assistant, raspberry-pi, recovery, roadmap
+docs/               requirements, decisions, architecture, design-style, assistant, raspberry-pi, recovery, roadmap
 ```

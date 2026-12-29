@@ -46,7 +46,7 @@ For the Mac (`make dev`), put `DEALWATCH_CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat...` 
 2. Ask: "What is on my list?" The answer names your items.
 3. Add item, Say it or snap it: "Page toilet paper 24 rolls, buy under 30 cents a roll". The review card shows
    the name, brand, unit roll and the target 0.30 per unit.
-4. Deals, Check now. After a few minutes History, Last checks shows what Claude found, searched and used.
+4. The three dots, Check now. After a few minutes Past, Last checks shows what Claude found, searched and used.
 
 ## 5. What it sends and what it may do
 

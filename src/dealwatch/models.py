@@ -52,7 +52,7 @@ CATEGORY_ICON = {
 }
 
 # Bought again and again: on these the one-click button is Bought it (skips the item for a while). Anything else is
-# bought once, so the button is Already bought (moves it to Purchased for good). The item page offers both.
+# bought once, so the button is Already bought (moves it to Bought for good). The item page offers both.
 REFILL_CATEGORIES = {"household", "personal_care", "groceries", "health", "pets_baby"}
 
 PRIORITIES: list[tuple[str, str]] = [
@@ -65,7 +65,6 @@ PRIORITY_KEYS = [key for key, _ in PRIORITIES]
 UNITS: list[str] = ["piece", "roll", "wash", "tablet", "capsule", "bag", "ml", "l", "g", "kg", "m", "pair"]
 
 RETAILER_STATUSES = ["enabled", "disabled", "blocked"]
-RUN_STATUSES = ["running", "success", "partial", "failed"]
 PROMO_TYPES = ["none", "sale", "multibuy", "bundle", "bulk", "clearance", "member"]
 
 
@@ -110,6 +109,10 @@ class Item(Base):
     @property
     def is_refill(self) -> bool:
         return self.category in REFILL_CATEGORIES
+
+    def snoozed(self, now: datetime) -> bool:
+        """Skipped for a while because it was bought."""
+        return self.snooze_until is not None and self.snooze_until > now
 
     @hybrid_property
     def watched(self) -> bool:
@@ -277,7 +280,7 @@ class PricePoint(Base):
 class Deal(Base):
     """A find worth telling about, from the check that first saw it to what became of it.
 
-    At most one per item is live (`ended_at` empty). It is what Home shows, what Not now applies to, and, once
+    At most one per item is live (`ended_at` empty). It is what Today shows, what Not now applies to, and, once
     ended, the record of what was on offer and what you did with it."""
 
     __tablename__ = "deals"
@@ -293,7 +296,8 @@ class Deal(Base):
     pack_quantity: Mapped[float | None] = mapped_column(Float)
     unit: Mapped[str | None] = mapped_column(String(20))
     unit_price: Mapped[float | None] = mapped_column(Float)
-    usual_price: Mapped[float | None] = mapped_column(Float)  # the item's normal price then, per unit when known
+    usual_price: Mapped[float | None] = mapped_column(Float)  # the item's normal price then
+    usual_basis: Mapped[str | None] = mapped_column(String(10))  # "unit" | "pack": what usual_price is per
     discount_pct: Mapped[float | None] = mapped_column(Float)
     promo_text: Mapped[str | None] = mapped_column(Text)
     valid_until: Mapped[date | None] = mapped_column(Date)
@@ -310,6 +314,28 @@ class Deal(Base):
     @property
     def comparable_price(self) -> float:
         return self.unit_price if self.unit_price is not None else self.price
+
+    @property
+    def by_unit(self) -> bool:
+        """Whether it is compared per unit: its pack size is known, and so are those of the item's history."""
+        return self.unit_price is not None and self.usual_basis != "pack"
+
+    @property
+    def value(self) -> float:
+        """The price it is judged and shown by: per unit when `by_unit`, else the pack."""
+        return self.unit_price if self.by_unit else self.price
+
+    @property
+    def usual(self) -> float | None:
+        """The usual price on the same footing as `value`; None when they cannot be compared."""
+        return None if self.usual_basis == "unit" and self.unit_price is None else self.usual_price
+
+    @property
+    def saving(self) -> float | None:
+        """What it saves in all against the usual price, for the pack on offer."""
+        if self.usual is None:
+            return None
+        return self.usual * (self.pack_quantity or 1) - self.price if self.by_unit else self.usual - self.price
 
     def is_over(self, today: date) -> bool:
         return self.ended_at is not None or (self.valid_until is not None and self.valid_until < today)

@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator
 
-from ..domains import normalize_domain
+from ..domains import domain_of_url, is_valid_domain, normalize_domain
 from ..models import PROMO_TYPES
 from ..settings import Settings
 from .claude import CannotRun, Claude, Unavailable, WebPolicy
@@ -42,7 +42,7 @@ Searching (the app enforces the shops and a budget of web lookups):
 Recording:
 - Only offers you saw, with their exact URL. Never invent or guess prices, packs or promotions.
 - Skip "vanaf" (from) prices, price ranges, and marketplace sellers with unrealistic prices.
-- At most 2 offers per item, cheapest per unit first. Household multi-packs only when bulk_ok is true; never pallets.
+- At most 3 offers per item, one per shop, cheapest per unit first. Household multi-packs only when bulk_ok is true; never pallets.
 - price: what you pay in total now, in EUR (4.99). list_price: the regular ("van") price when shown.
 - pack_quantity: how many of the item's unit you get (8 rolls, 1000 ml, 60 tablets; 1 for a single piece), null when
   unclear. For "1+1 gratis" or "3 voor 10": the total paid and the total quantity, promo_type multibuy.
@@ -76,6 +76,17 @@ class Offer(BaseModel):
     @classmethod
     def _norm_domain(cls, value: str) -> str:
         return normalize_domain(value)
+
+    @field_validator("url")
+    @classmethod
+    def _web_address(cls, value: str) -> str:
+        """Always a web address: it is what decides the shop, and it becomes a link on the page."""
+        value = value.strip()
+        if not value.lower().startswith(("http://", "https://")):
+            value = "https://" + value.split("://")[-1].removeprefix("//")
+        if not is_valid_domain(domain_of_url(value)):
+            raise ValueError("must be the full address of the listing, starting with https://")
+        return value
 
     @field_validator("currency")
     @classmethod
@@ -174,7 +185,7 @@ class ClaudeSearchClient:
                 item_id: The item's item_id from the batch.
                 status: found when at least one credible offer is recorded, else not_found.
                 note: At most 12 words, only when something needs explaining.
-                offers: Up to 2 offers, cheapest per unit first. Empty for not_found.
+                offers: Up to 3 offers, one per shop, cheapest per unit first. Empty for not_found.
             """
             if item_id not in ids:
                 raise ValueError(f"item {item_id} is not in this batch; use one of {sorted(ids)}")

@@ -1,95 +1,78 @@
 {% extends "base.html" %}
-{% from "_macros.html" import cat, tile, priority_badge, next_check with context %}
+{% from "_macros.html" import pic, action with context %}
 {% block title %}{{ item.display_name }} · Dealwatch{% endblock %}
+{% block bar %}<a class="back" href="/items">{{ icon('back') }} List</a>{% endblock %}
+{% set currency = settings.currency %}
 {% block content %}
-<a class="back" href="/items">{{ icon('arrow-left', 'sm') }} List</a>
-<div class="item-head">
-  {{ tile(item) }}
-  <div class="row-main">
-    <h1>{{ item.display_name }}</h1>
-    <div class="meta">{{ cat(item.category) }} {{ priority_badge(item.priority) }} {{ next_check(item, due, due_at, now) }}</div>
-  </div>
-</div>
+<div class="title">{{ pic(item) }}<div><h1>{{ item.display_name }}</h1>
+  <p class="muted">{{ category_short[item.category] }}, {{ priority_short[item.priority] }}</p></div></div>
 
-<div class="actions">
-  <a class="btn small" href="/items/{{ item.id }}/edit">{{ icon('edit', 'sm') }} Edit</a>
-  {% if item.status == 'bought' %}
-  <form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="undo_bought"><button type="submit" class="small" title="Back on the list, checked again">{{ icon('refresh', 'sm') }} Undo</button></form>
-  {% else %}
-  <form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="bought"><button type="submit" class="ok small" title="A refill: skips it for {{ settings.bought_snooze_days }} days">{{ icon('check', 'sm') }} Bought it</button></form>
-  <form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="already_bought"><button type="submit" class="ok small" title="A one-off: moves it to Purchased, no more checks or deals">{{ icon('check-circle', 'sm') }} Already bought</button></form>
-  {% if item.snooze_until %}<form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="unsnooze"><button type="submit" class="small">{{ icon('clock', 'sm') }} Remove snooze</button></form>{% endif %}
-  {% if not due %}<form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="check_next"><button type="submit" class="small">{{ icon('refresh', 'sm') }} Check next time</button></form>{% endif %}
-  <form method="post" action="/items/{{ item.id }}/action"><input type="hidden" name="action" value="{{ 'pause' if item.active else 'resume' }}"><button type="submit" class="small">{{ icon('pause' if item.active else 'play', 'sm') }} {{ 'Pause' if item.active else 'Resume' }}</button></form>
-  {% endif %}
+{% if insight.last %}
+{{ chart }}
+<div class="facts num">
+  <div><b>{{ insight.last.best|amount(insight.unit, currency) }}</b><span>{{ insight.last.at|friendly(tz, now, false) }}{% if insight.unit %}, {{ insight.unit|per_words }}{% endif %}</span></div>
+  <div><b>{{ insight.usual_price|amount(insight.unit, currency) if insight.usual_price else '-' }}</b><span>usual{% if insight.usual_price and insight.usual.n < 3 %}, {{ insight.usual.n }} check{{ 's' if insight.usual.n != 1 }}{% endif %}</span></div>
+  <div><b>{{ insight.low.best|amount(insight.unit, currency) }}</b><span>lowest, {{ insight.low.at|localdate(tz) }}</span></div>
 </div>
-
-<p class="muted small">
-  {%- if item.search_hints %}Searched as "{{ item.search_hints }}" · {% endif -%}
-  {%- if item.target_price %}target {{ item.target_price|money(settings.currency) }} · {% endif -%}
-  {%- if item.target_unit_price %}target {{ item.target_unit_price|money(settings.currency) }}/{{ item.unit or 'unit' }} · {% endif -%}
-  checked {{ item.last_checked_at|friendly(tz, now) if item.last_checked_at else 'never' }}
-  {%- if item.last_bought_at %} · bought {{ item.last_bought_at|friendly(tz, now, false) }}{% endif %}
-  {%- if item.snooze_until %} · snoozed until {{ item.snooze_until|friendly(tz, now, false) }}{% endif %}
-  {%- if item.reference_url %} · <a href="{{ item.reference_url }}" target="_blank" rel="noopener">product page {{ icon('external', 'sm') }}</a>{% endif %}
-</p>
-{% if item.notes %}<p class="small">{{ icon('info', 'sm') }} {{ item.notes }}</p>{% endif %}
-
-{% if insight.n_points %}
-<div class="card price-hero">
-  <div>
-    <div class="lbl">Best price, last check</div>
-    <div class="big">{{ insight.last.best|per_unit(insight.unit, settings.currency) }}</div>
-    <div class="lbl">{{ insight.last.domain }} · {{ insight.last.at|friendly(tz, now) }}</div>
-  </div>
-  <div>
-    <div class="mid">{{ usual.value|per_unit(insight.unit if usual.basis == 'unit' else none, settings.currency) }}</div>
-    <div class="lbl">usual, over {{ usual.n }} check{{ 's' if usual.n != 1 }}</div>
-  </div>
-  <div>
-    <div class="mid">{{ insight.low|per_unit(insight.unit, settings.currency) }}</div>
-    <div class="lbl">lowest{% if insight.at_all_time_low %} · <span class="delta-down">now</span>{% else %} · {{ insight.low_at|friendly(tz, now, false) }}{% endif %}</div>
-  </div>
-</div>
-<div class="card chart-card">{{ chart_html|safe }}</div>
-
-{% if deals %}
-<h2>{{ icon('flame', 'sm') }} Deals so far</h2>
-<div class="list">
-  {% for deal in deals %}
-  <a class="row" href="{{ deal.url }}" target="_blank" rel="noopener">
-    <div class="row-main"><div class="row-title">{{ deal.price|money(settings.currency) }} at {{ deal.retailer_domain }}</div><div class="row-sub">{{ deal.first_seen_at|localdate(tz) }} · {{ deal.reason }}</div></div>
-    <div class="row-end"><span class="badge {{ 'ok' if deal.status == 'bought' }}">{{ 'on now' if deal.status == 'open' and not deal.is_over(now.date()) else {'bought': 'bought', 'dismissed': 'not now', 'open': 'ended'}[deal.status] }}</span></div>
-  </a>
-  {% endfor %}
-</div>
+{% else %}
+<p class="muted">No prices yet. They start with the first check that finds this item.</p>
 {% endif %}
+
+<p class="muted">
+  {%- if item.status == 'bought' %}Bought for good on {{ item.bought_at|localdate(tz) }}: no more checks.
+  {%- elif not item.active %}Paused: no checks until you resume it.
+  {%- elif item.snoozed(now) %}Bought {{ item.last_bought_at|friendly(tz, now, false) }}, so it is skipped until {{ item.snooze_until|friendly(tz, now, false) }}.
+  {%- elif next_check %}Next check {{ next_check|friendly(tz, now) }}.
+  {%- else %}No check is planned: the daily check is off.{% endif %}
+  {%- if item.last_checked_at %} Last checked {{ item.last_checked_at|friendly(tz, now) }}{% if last_check and last_check.note %}: {{ last_check.note }}{% endif %}.{% endif %}
+  {%- if item.search_hints %} Searched as "{{ item.search_hints }}".{% endif %}
+  {%- if item.target_price %} Target {{ item.target_price|money(currency) }}.{% endif %}
+  {%- if item.target_unit_price %} Target {{ item.target_unit_price|per_unit(item.unit, currency) }}.{% endif %}
+  {%- if item.notes %} {{ item.notes }}{% endif %}
+  {%- if item.reference_url %} <a href="{{ item.reference_url }}" target="_blank" rel="noopener">Product page</a>{% endif %}</p>
+
+<div class="btns">
+  {% if item.status == 'bought' %}
+  {{ action(item, 'undo_bought', 'Undo', 'Back on the list, checked again') }}
+  {% else %}
+  {{ action(item, 'bought', 'Bought it', 'A refill: skips it for %d days'|format(settings.bought_snooze_days)) }}
+  {{ action(item, 'already_bought', 'Already bought', 'A one-off: no more checks or deals') }}
+  {% if item.snoozed(now) %}{{ action(item, 'unsnooze', 'Watch it again', 'Stop skipping it') }}
+  {% elif item.active and not due %}{{ action(item, 'check_next', 'Check next time', 'Look for it in the next check') }}{% endif %}
+  {{ action(item, 'pause' if item.active else 'resume', 'Pause' if item.active else 'Resume', '') }}
+  {% endif %}
+  <a class="btn soft" href="/items/{{ item.id }}/edit">Edit</a>
+</div>
 
 {% if breakdown %}
-<h2>{{ icon('store', 'sm') }} By shop</h2>
-<div class="table-wrap"><table>
-  <tr><th>Shop</th><th>Lowest</th><th>Average</th><th>Last</th></tr>
-  {% for r in breakdown %}
-  <tr><td>{{ r.domain }}<div class="muted small">seen {{ r.last_seen|friendly(tz, now, false) }}</div></td><td class="num">{{ r.min_price|per_unit(insight.unit, settings.currency) }}</td><td class="num">{{ r.avg_price|per_unit(insight.unit, settings.currency) }}</td><td class="num">{{ r.last_price|per_unit(insight.unit, settings.currency) }}</td></tr>
-  {% endfor %}
-</table></div>
-{% endif %}
-{% else %}
-<div class="hint">{{ icon('clock') }}<span>No prices yet. They start with the first check that finds this item.</span></div>
-{% endif %}
-{% if last_check and last_check.note %}<p class="small muted">Last check: {{ last_check.note }}</p>{% endif %}
-
-{% if history %}
-<details class="more-block"><summary>Offers seen <span class="faint">{{ history|length }}</span></summary>
-<div class="list">
-  {% for obs in history %}
-  <a class="row" href="{{ obs.url }}" target="_blank" rel="noopener">
-    <div class="row-main"><div class="row-title">{{ obs.title[:90] }}</div><div class="row-sub">{{ obs.observed_at|localdate(tz) }} · {{ obs.retailer_domain }}{% if obs.promo_text %} · {{ obs.promo_text }}{% endif %}{% if obs.confidence < 0.5 %} · unsure{% endif %}</div></div>
-    <div class="row-end"><span class="price">{{ obs.price|money(obs.currency) }}</span>{% if obs.unit_price is not none and obs.pack_quantity != 1 %}<span class="muted small">{{ obs.unit_price|per_unit(obs.unit, obs.currency) }}</span>{% endif %}</div>
-  </a>
+<h2>By shop</h2>
+<div class="rows num">
+  {% for stat in breakdown %}
+  <div class="line"><span>{{ shop(stat.domain) }}<small>{{ stat.last_seen|friendly(tz, now, false) }}{% if stat.low < stat.last %}, lowest {{ stat.low|amount(insight.unit, currency) }}{% endif %}</small></span><b>{{ stat.last|amount(insight.unit, currency) }}</b></div>
   {% endfor %}
 </div>
+{% endif %}
+
+{% if deals %}
+<h2>Deals so far</h2>
+<div class="rows num">
+  {% for deal in deals %}
+  <a class="line" href="{{ deal.url }}" target="_blank" rel="noopener"><span>{{ shop(deal.retailer_domain) }}, {{ deal.first_seen_at|localdate(tz) }}<small>{{ deal.reason }}</small></span>
+    <span class="end"><b>{{ deal.price|money(currency) }}</b><small>{{ {'bought': 'bought', 'dismissed': 'not now', 'open': 'ended' if deal.is_over(now.date()) else 'on now'}[deal.status] }}</small></span></a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if history %}
+<details class="more">
+  <summary><h2>Offers seen</h2></summary>
+  <div class="rows num">
+    {% for obs in history %}
+    <a class="line" href="{{ obs.url }}" target="_blank" rel="noopener"><span>{{ obs.title[:90] }}<small>{{ obs.observed_at|localdate(tz) }}, {{ shop(obs.retailer_domain) }}{% if obs.promo_text %}, {{ obs.promo_text }}{% endif %}{% if obs.confidence < 0.5 %}, unsure{% endif %}</small></span>
+      <span class="end"><b>{{ obs.price|money(obs.currency) }}</b>{% if obs.unit_price is not none and obs.pack_quantity != 1 %}<small>{{ obs.unit_price|per_unit(obs.unit, obs.currency) }}</small>{% endif %}</span></a>
+    {% endfor %}
+  </div>
+  <p class="muted"><a href="/items/{{ item.id }}/price_points.csv">Its prices as a spreadsheet</a></p>
 </details>
-<p class="small muted"><a href="/items/{{ item.id }}/price_points.csv">Prices as CSV</a></p>
 {% endif %}
 {% endblock %}

@@ -13,8 +13,8 @@ Ordered by expected value for the goal (buy household things and wish-list items
 2. **TOOL·E, and other apps after it** (asked for in R5, not now): its `/api/shopping-list` already uses Dealwatch's
    field names (low-stock and resupply items as need, wishlist as wishlist). Needs `TOOLE_API_TOKEN` in both `.env`
    files and a daily import step.
-3. **Look back**: which deals were taken, what they saved, which shop and which weeks are best per item, from the
-   `deals` and `price_points` tables, once there are a few months of them.
+3. **Look back further**: Past shows what was saved and who is cheapest most often. Next, which shop and which weeks are
+   best per item, once there are a few months of `deals` and `price_points`.
 4. **Stock planner**: consumption rate and current stock give "you run out in about 3 weeks", so a deal today is
    worth more than one next month.
 5. **Sale periods**: denser checks for wish-list items around Black Friday, Singles Day, Prime Day and Sinterklaas.

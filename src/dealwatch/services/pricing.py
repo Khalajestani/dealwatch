@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from statistics import mean, median
@@ -41,15 +42,20 @@ def baseline_for_item(session: Session, item_id: int, *, before: datetime, windo
     before `before`, so a check never compares against itself. Per unit when the history has unit prices (fair
     across pack sizes), else per pack."""
     since = before - timedelta(days=window_days)
-    points = session.execute(
-        select(PricePoint.min_price, PricePoint.min_unit_price).where(
-            PricePoint.item_id == item_id, PricePoint.observed_at >= since, PricePoint.observed_at < before
-        )
-    ).all()
-    unit_values = [u for _, u in points if u is not None]
+    return baseline_of(
+        session.scalars(
+            select(PricePoint).where(
+                PricePoint.item_id == item_id, PricePoint.observed_at >= since, PricePoint.observed_at < before
+            )
+        ).all()
+    )
+
+
+def baseline_of(points: Sequence[PricePoint]) -> Baseline:
+    unit_values = [p.min_unit_price for p in points if p.min_unit_price is not None]
     if unit_values:
         return Baseline(value=round(median(unit_values), 4), basis="unit", n=len(unit_values), lowest=min(unit_values))
-    pack_values = [p for p, _ in points]
+    pack_values = [p.min_price for p in points]
     if pack_values:
         return Baseline(value=round(median(pack_values), 4), basis="pack", n=len(pack_values), lowest=min(pack_values))
     return Baseline()

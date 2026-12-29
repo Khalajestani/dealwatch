@@ -31,16 +31,16 @@ judged against each item's own price history, are shown. Not now puts one away u
 - **Tools** are typed functions with an `Args:` docstring (`services/tool.py`). They return short strings, raise
   `ValueError` for the model to correct, and never delete.
 - **Items are written only through `items.py`** (forms and Ask). Reads shared by pages and Ask go in `queries.py`.
-- **All datetimes are naive UTC** in the DB; convert for display only (`formatting.py`, the `localtime`, `localdate` and `friendly` filters).
+- **All datetimes are naive UTC** in the DB; convert for display only (`formatting.py`, the `localdate`, `localday` and `friendly` filters).
 - **Settings**: a field with a default on `settings.Settings` and a `SettingSpec` in `SPECS`; the page and
   validation pick it up.
 - **Schema changes**: add the column to the model; `db.init_db()` adds missing nullable columns. Anything more is a
   step at the end of `migrate.STEPS`, tried on a copy of a real backup first.
 - **Model and web text is untrusted**: templates autoescape; never mark it safe.
 - **No inline scripts or handlers** (the CSP allows scripts from the app only): use `data-confirm`, `data-busy`
-  and `static/app.js`.
+  and `static/app.js`. Every page works without it; a hidden field named `action` hides `form.action` from scripts.
 - Keep docs in sync in the same change: README (user-facing), architecture (how), decisions (why), requirements
-  (what was asked), assistant and raspberry-pi (operations), roadmap (next).
+  (what was asked), design-style (the look), assistant and raspberry-pi (operations), roadmap (next).
 
 ## Where things happen
 
@@ -53,15 +53,17 @@ judged against each item's own price history, are shown. Not now puts one away u
 | Not now, back again, bought, ended | `services/deals.py` (`_settle`, `dismiss`, `restore`), D29 |
 | A check from plan to deals, domain filter, stopping on the limit | `services/runner.py` |
 | Smart entry | `services/extract.py`, `templates/item_new.html`, `item_review.html` |
-| Deals (home) and History | `home.html`, `history.html`, `queries.live_deals`, `queries.past_deals` |
+| Today (home) and Past | `today.html`, `past.html`, `insights.deal_cards`, `insights.look_back`, `queries.live_deals`, `queries.past_deals` |
+| The look (Sea) and its tokens | `docs/design-style.md`, `style.css`, D30 |
+| Swiping, tiles, springs | `static/app.js` (`today`, `leave`, `send`, `spring`, `drag`) |
 | How prices, packs, dates and times read | `formatting.py` |
-| The item form (add and edit) and the page parts | `_macros.html` (`item_form`, `tile`, `next_check`), `style.css` |
+| The item form (add and edit) and the page parts | `_macros.html` (`item_form`, `pic`, `action`), `style.css` |
 | Ask | `services/ask.py`, `services/ask.md`, `templates/ask.html` |
 | Schedule (start time 02:30) and backups | `services/scheduler.py` (`check_trigger`), `backup.py` |
-| Bought for now (snooze) and for good (Purchased) | `items.apply_action`, `Item.watched`, `bought_button` in `_macros.html` |
+| Bought for now (snooze) and for good | `items.apply_action`, `Item.watched` |
 | Recovering or reloading data (agents follow it) | `docs/recovery.md`, `backup.restore`, `make pi-backups`, `make pi-restore` |
 | Login | `security.py` |
-| Charts | `web/charts.py` (SVG), `static/tracker.js`, `.viz` tokens in `style.css` |
+| Charts | `web/charts.py` (SVG), coloured in `style.css` |
 | Deploy | `Dockerfile`, `deploy/`, `docs/raspberry-pi.md` |
 
 ## Gotchas

@@ -2,12 +2,13 @@
 
 `create_app()` wires the database, the login, Claude and the scheduler. Run with
 `uvicorn dealwatch.web.app:create_app --factory`. Price checks run on a background thread so the UI stays
-responsive; Home and History show progress through the Run row, which is written at once.
+responsive; Today shows progress through the Run row, which is written at once.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -36,7 +37,18 @@ from .. import items as item_store
 from ..config import Env
 from ..db import init_db, make_engine, make_session_factory
 from ..domains import is_valid_domain, normalize_domain
-from ..formatting import friendly_time, local_date, local_time, money, pack, per_unit, unit_scale
+from ..formatting import (
+    amount,
+    friendly_time,
+    in_words,
+    local,
+    local_date,
+    local_day,
+    money,
+    pack,
+    per_unit,
+    per_words,
+)
 from ..models import (
     CATEGORIES,
     CATEGORY_ICON,
@@ -54,24 +66,25 @@ from ..models import (
     RunItem,
     utcnow,
 )
-from ..queries import last_complete_run, latest_best_offers, live_deals, past_deals
+from ..queries import last_complete_run, live_deals, past_deals, shop_namer
 from ..seed import seed_retailers, seed_sample_items
 from ..services import ask, deals, extract
 from ..services.claude import Claude, Unavailable
-from ..services.insights import all_item_insights, item_insight, retailer_breakdown
-from ..services.planner import due_at, is_due
-from ..services.pricing import baseline_for_item
+from ..services.insights import deal_cards, item_insights, look_back, shop_breakdown
+from ..services.planner import due_at, is_checkable, is_due
 from ..services.runner import RunInProgress, execute_run, is_run_active
 from ..services.scheduler import RunScheduler
 from ..services.search import ClaudeSearchClient, SearchClient
 from ..services.similar import find_similar, normalize
 from ..settings import SPECS, get_settings, save_settings
-from .charts import Series, line_chart, sparkline
+from .charts import price_chart, token_bars
 
 log = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 SHOWN_TURNS = 40  # on the Ask page; the model gets ask.HISTORY_TURNS of them
+SHOWN_PAST = 60  # deals on Past; all of them count in its numbers and are in the export
+FILTERS_FROM = 7  # items; a shorter list needs no search or chips
 NOT_CONNECTED = "Claude is not connected yet: see docs/assistant.md."
 _EXPORTS = {
     "deals": Deal,
@@ -97,16 +110,16 @@ ITEM_STATUSES = [
 ]
 
 
-def _item_tags(item: Item, offer: Observation | None, due: bool, on_offer: bool, now) -> set[str]:
+def _item_tags(item: Item, priced: bool, due: bool, on_offer: bool, now) -> set[str]:
     """The ITEM_STATUSES an item is in."""
-    snoozed = bool(item.snooze_until and item.snooze_until > now)
+    snoozed = item.snoozed(now)
     return {
         tag
         for tag, applies in (
             ("deal", on_offer),
             ("due", due),
             ("waiting", item.active and not snoozed and not due),
-            ("untracked", offer is None),
+            ("untracked", not priced),
             ("snoozed", snoozed),
             ("paused", not item.active),
         )
@@ -172,12 +185,19 @@ def create_app(
         return Markup(f'<svg class="ic {size}" aria-hidden="true"><use href="#i-{name}"/></svg>')
 
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
-    templates.env.filters["money"] = money
-    templates.env.filters["per_unit"] = per_unit
-    templates.env.filters["pack"] = pack
-    templates.env.filters["localtime"] = local_time
-    templates.env.filters["localdate"] = local_date
-    templates.env.filters["friendly"] = friendly_time
+    templates.env.filters.update(
+        money=money,
+        amount=amount,
+        per_unit=per_unit,
+        per_words=per_words,
+        in_words=in_words,
+        pack=pack,
+        localdate=local_date,
+        localday=local_day,
+        friendly=friendly_time,
+    )
+    # A new version of a file gets a new address, so no device keeps an old look after an update.
+    version = {f: hashlib.sha256((STATIC_DIR / f).read_bytes()).hexdigest()[:8] for f in ("style.css", "app.js")}
     templates.env.globals.update(
         categories=CATEGORIES,
         category_short=CATEGORY_SHORT,
@@ -188,18 +208,17 @@ def create_app(
         statuses=RETAILER_STATUSES,
         icon=icon,
         ask_models=ask.MODELS,
+        asset=lambda name: f"/static/{name}?v={version[name]}",
     )
 
-    def settings_now():
-        with session_factory() as session:
-            return get_settings(session)
-
     def render(request: Request, template: str, status_code: int = 200, **context) -> Response:
-        settings = context.pop("settings", None) or settings_now()
+        with session_factory() as session:
+            settings, shop = get_settings(session), shop_namer(session)
         context.update(
             request=request,
             settings=settings,
             tz=settings.timezone,
+            shop=shop,
             run_active=is_run_active(),
             now=context.pop("now", None) or utcnow(),
             msg=request.query_params.get("msg"),
@@ -292,14 +311,16 @@ def create_app(
     def apple_touch_icon():
         return FileResponse(STATIC_DIR / "apple-touch-icon.png", media_type="image/png")
 
-    # ---- home: the deals ----------------------------------------------------------------------
+    # ---- today: the deals ---------------------------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
-    def home(request: Request):
+    def today(request: Request, deal: int = 0):
+        """The live deals, one of them opened: `deal`, else the best."""
         with session_factory() as session:
             settings = get_settings(session)
             now = utcnow()
             watched = list(session.scalars(select(Item).where(Item.watched)))
+            cards = deal_cards(session, live_deals(session, now))
             context = {
                 "item_count": session.scalar(select(func.count()).select_from(Item)),
                 "enabled_retailers": session.scalar(
@@ -307,14 +328,14 @@ def create_app(
                 ),
                 "last_run": session.scalars(select(Run).order_by(Run.id.desc())).first(),
                 "last_complete": last_complete_run(session),
-                "deals": live_deals(session, now),
-                "set_aside": live_deals(session, now, "dismissed"),
+                "set_aside": len(live_deals(session, now, "dismissed")),
             }
         return render(
             request,
-            "home.html",
-            settings=settings,
-            nav="home",
+            "today.html",
+            nav="today",
+            cards=cards,
+            chosen=next((c.deal.id for c in cards if c.deal.id == deal), cards[0].deal.id if cards else None),
             now=now,
             watched_count=len(watched),
             next_check=next_check_at(watched, settings, now),
@@ -330,6 +351,13 @@ def create_app(
         while at < first_due:
             at += timedelta(days=1)
         return at
+
+    @app.post("/deals/restore")
+    def restore_all():
+        with session_factory() as session:
+            for deal, _ in live_deals(session, utcnow(), "dismissed"):
+                deals.restore(session, deal)
+        return redirect("/")
 
     @app.post("/deals/{deal_id}")
     def decide_deal(deal_id: int, action: Annotated[str, Form()], next: Annotated[str, Form()] = "/"):
@@ -363,8 +391,7 @@ def create_app(
             purchased = list(
                 session.scalars(select(Item).where(Item.status == "bought").order_by(Item.bought_at.desc()))
             )
-            best = latest_best_offers(session, [i.id for i in all_items])
-            insights = {i.item.id: i for i in all_item_insights(session, now)}
+            insights = item_insights(session, all_items, settings, now)
             on_offer = {item.id for _, item in live_deals(session, now)}
         due_ids = {i.id for i in all_items if is_due(i, now, settings)}
         needle = normalize(q)
@@ -379,7 +406,7 @@ def create_app(
             )
         ]
         tags = {
-            item.id: _item_tags(item, best.get(item.id), item.id in due_ids, item.id in on_offer, now)
+            item.id: _item_tags(item, bool(insights[item.id].points), item.id in due_ids, item.id in on_offer, now)
             for item in searched
         }
         counts = Counter(tag for item_tags in tags.values() for tag in item_tags)
@@ -396,18 +423,15 @@ def create_app(
         return render(
             request,
             "items.html",
-            settings=settings,
             nav="items",
             now=now,
             items=[item for item in searched if not status or status in tags[item.id]],
             total=len(all_items),
-            best=best,
             insights=insights,
-            sparks={k: sparkline([p.best for p in i.points][-12:]) for k, i in insights.items() if i.n_points >= 2},
             on_offer=on_offer,
-            due_ids=due_ids,
-            due_ats={item.id: due_at(item, settings) for item in all_items},
+            next_check=next_check_at([i for i in all_items if i.watched], settings, now),
             filters={"q": q, "category": category, "status": status},
+            with_filters=len(all_items) >= FILTERS_FROM or q or category or status,
             status_links=status_links,
             purchased=purchased,
             here=items_url(q=q, category=category, status=status),
@@ -425,7 +449,7 @@ def create_app(
     def item_new(request: Request, mode: str = ""):
         if mode not in ("smart", "manual"):
             mode = "smart" if claude.enabled else "manual"
-        return render(request, "item_new.html", nav="items", mode=mode, prefill={})
+        return render(request, "item_new.html", nav="add", mode=mode, prefill={})
 
     @app.post("/items/review", response_class=HTMLResponse)
     async def item_review(request: Request):
@@ -487,7 +511,7 @@ def create_app(
             data = item_store.from_form(form)
         except ValueError as exc:
             values = item_values(form) | {"image_path": upload_name(form.get("image_path"))}
-            return render(request, "item_new.html", 400, nav="items", mode="manual", prefill=values, err=str(exc))
+            return render(request, "item_new.html", 400, nav="add", mode="manual", prefill=values, err=str(exc))
         with session_factory() as session:
             item = item_store.create_item(session, data, upload_name(form.get("image_path")))
         return redirect(f"/items/{item.id}", msg=f"Added {item.display_name}. It is checked in the next price check.")
@@ -514,27 +538,20 @@ def create_app(
             item_deals = list(session.scalars(select(Deal).where(Deal.item_id == item_id).order_by(Deal.id.desc())))
             settings = get_settings(session)
             now = utcnow()
-            insight = item_insight(session, item, now)
-            usual = baseline_for_item(session, item_id, before=now, window_days=settings.baseline_window_days)
-            breakdown = retailer_breakdown(session, item_id, insight.basis)
-            times, suffix = unit_scale(insight.unit)
-            chart_html = (
-                line_chart(
-                    [
-                        Series("Best price", [(p.at, p.best * times) for p in insight.points]),
-                        Series("Average of offers", [(p.at, p.avg * times) for p in insight.points]),
-                    ],
-                    chart_id=f"item-{item_id}",
-                    title="Price per check",
-                    unit_suffix=suffix,
-                )
-                if insight.points
-                else ""
+            insight = item_insights(session, [item], settings, now)[item_id]
+            breakdown = shop_breakdown(session, item_id, insight.basis)
+        chart = (
+            price_chart(
+                [(local(p.at, settings.timezone), p.best) for p in insight.points],
+                insight.usual_price,
+                lambda value: amount(value, insight.unit, settings.currency),
             )
+            if insight.points
+            else ""
+        )
         return render(
             request,
             "item_detail.html",
-            settings=settings,
             nav="items",
             now=now,
             item=item,
@@ -542,11 +559,10 @@ def create_app(
             last_check=last_check,
             deals=item_deals,
             due=is_due(item, now, settings),
-            due_at=due_at(item, settings),
+            next_check=next_check_at([item], settings, now) if item.watched else None,
             insight=insight,
-            usual=usual,
             breakdown=breakdown,
-            chart_html=chart_html,
+            chart=chart,
         )
 
     @app.get("/items/{item_id}/edit", response_class=HTMLResponse)
@@ -690,12 +706,16 @@ def create_app(
             session.commit()
         return redirect("/retailers", msg=f"Saved {retailer.domain}.")
 
-    # ---- history: past deals and checks -------------------------------------------------------
+    # ---- past: what came of it, and the checks ------------------------------------------------
 
-    @app.get("/history", response_class=HTMLResponse)
-    def history_page(request: Request):
+    @app.get("/past", response_class=HTMLResponse)
+    def past_page(request: Request):
         with session_factory() as session:
-            past = past_deals(session, utcnow().date())
+            now = utcnow()
+            past = past_deals(session, now.date())
+            back = look_back(session, past)
+            aside = live_deals(session, now, "dismissed")
+            timezone = get_settings(session).timezone
             checks = [
                 (run, json.loads(run.log_json or "{}"))
                 for run in session.scalars(
@@ -705,7 +725,18 @@ def create_app(
                     .limit(20)
                 )
             ]
-        return render(request, "history.html", nav="history", past=past, checks=checks)
+        return render(
+            request,
+            "past.html",
+            nav="past",
+            now=now,
+            past=past[:SHOWN_PAST],
+            older=max(0, len(past) - SHOWN_PAST),
+            aside=aside,
+            back=back,
+            bars=token_bars([(local(at, timezone), n) for at, n in back.tokens]) if back and back.tokens else "",
+            checks=checks,
+        )
 
     @app.post("/runs/start")
     def start_run(next: Annotated[str, Form()] = "/"):
@@ -717,8 +748,11 @@ def create_app(
         if is_run_active():
             return redirect(back, err="A price check is already in progress.")
         with session_factory() as session:
-            settings = get_settings(session)
-            due = any(is_due(i, utcnow(), settings) for i in session.scalars(select(Item)))
+            settings, now = get_settings(session), utcnow()
+            items = list(session.scalars(select(Item)))
+            due = any(is_due(i, now, settings) for i in items)
+            if not any(is_checkable(i, now, everything=True, settings=settings) for i in items):
+                return redirect(back, err="There is nothing to check: every item is bought, skipped or paused.")
 
         def worker() -> None:
             try:

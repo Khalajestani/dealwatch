@@ -1,71 +1,70 @@
-"""Insights over the tracked price points: per-item statistics and the per-shop breakdown.
+"""What the recorded prices say: one item's statistics, the card of a deal, and the look back on Past.
 
-Everything here is derived from `price_points` (one row per item per run) and `observations`; nothing is stored.
+Everything here is derived from `price_points` (one row per item per check), `observations`, `deals` and `runs`;
+nothing is stored.
 """
 
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from statistics import mean
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import Item, Observation, PricePoint
+from ..models import Deal, Item, Observation, PricePoint, Run
+from ..settings import Settings
+from .pricing import MIN_CONFIDENCE, Baseline, baseline_of
 
 TREND_THRESHOLD_PCT = 1.5  # per check; below this the trend is "flat"
 TREND_WINDOW = 8  # last N checks used for the trend slope
+SHOPS_ON_A_CARD = 3
+CHECKS_IN_THE_CHART = 8  # of what each check used
+
+
+# --- one item ---------------------------------------------------------------------------------
 
 
 @dataclass
 class SeriesPoint:
     at: datetime
     best: float  # best comparable price seen that check (per unit when the item has units)
-    avg: float  # average comparable price across the offers of that check
-    run_id: int
     domain: str
+    shops: int  # with a price that check
 
 
 @dataclass
 class ItemInsight:
-    item: Item
     basis: str = "pack"  # "unit" | "pack"
+    item_unit: str | None = None
     points: list[SeriesPoint] = field(default_factory=list)
-    last: SeriesPoint | None = None
-    prev: SeriesPoint | None = None
-    low: float | None = None
-    low_at: datetime | None = None
-    low_domain: str | None = None
+    usual: Baseline = field(default_factory=Baseline)  # before the latest check, as its deals are judged
+    low: SeriesPoint | None = None
     avg_30d: float | None = None
-    change_vs_prev_pct: float | None = None
     trend: str = "n/a"  # falling | flat | rising | n/a
-    trend_pct_per_check: float | None = None
-    best_domain: str | None = None
-    first_seen: datetime | None = None
+    best_domain: str | None = None  # most often the cheapest
 
     @property
-    def n_points(self) -> int:
-        return len(self.points)
+    def last(self) -> SeriesPoint | None:
+        return self.points[-1] if self.points else None
 
     @property
     def unit(self) -> str | None:
         """The unit its prices are per, None when they are per pack."""
-        return (self.item.unit or "unit") if self.basis == "unit" else None
+        return (self.item_unit or "unit") if self.basis == "unit" else None
 
     @property
-    def at_all_time_low(self) -> bool:
-        """The latest check is at (or ties) the lowest price ever recorded for this item."""
-        return (
-            self.last is not None and self.low is not None and self.n_points >= 2 and self.last.best <= self.low + 1e-9
-        )
+    def usual_price(self) -> float | None:
+        """The usual price on the footing of `points`."""
+        return self.usual.value if self.usual.basis == self.basis else None
 
-
-def _comparable(point: PricePoint, basis: str) -> tuple[float | None, float | None]:
-    if basis == "unit":
-        return point.min_unit_price, point.avg_unit_price
-    return point.min_price, point.avg_price
+    @property
+    def under_pct(self) -> int | None:
+        """How far the latest price is under the usual one; negative when it is over."""
+        return round((self.usual_price - self.last.best) / self.usual_price * 100) if self.usual_price else None
 
 
 def _slope_pct_per_step(values: list[float]) -> float | None:
@@ -73,109 +72,228 @@ def _slope_pct_per_step(values: list[float]) -> float | None:
     n = len(values)
     if n < 3:
         return None
-    xs = list(range(n))
-    x_mean, y_mean = mean(xs), mean(values)
-    denominator = sum((x - x_mean) ** 2 for x in xs)
-    if denominator == 0 or y_mean == 0:
+    x_mean, y_mean = (n - 1) / 2, mean(values)
+    if y_mean == 0:
         return None
-    slope = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, values, strict=True)) / denominator
+    slope = sum((x - x_mean) * (y - y_mean) for x, y in enumerate(values)) / sum((x - x_mean) ** 2 for x in range(n))
     return slope / y_mean * 100
 
 
-def item_insight(session: Session, item: Item, now: datetime, points: list[PricePoint] | None = None) -> ItemInsight:
-    if points is None:
-        points = list(
-            session.scalars(
-                select(PricePoint).where(PricePoint.item_id == item.id).order_by(PricePoint.observed_at, PricePoint.id)
-            )
-        )
-    insight = ItemInsight(item=item)
+def item_insight(points: list[PricePoint], item: Item, settings: Settings, now: datetime) -> ItemInsight:
+    """The statistics of one item from its price points, oldest first."""
+    insight = ItemInsight(item_unit=item.unit)
     if not points:
         return insight
-    unit_count = sum(1 for p in points if p.min_unit_price is not None)
-    insight.basis = "unit" if unit_count * 2 >= len(points) else "pack"
-    for p in points:
-        best, avg = _comparable(p, insight.basis)
-        if best is None:
-            continue
-        insight.points.append(
-            SeriesPoint(
-                at=p.observed_at,
-                best=best,
-                avg=avg if avg is not None else best,
-                run_id=p.run_id,
-                domain=p.best_domain,
-            )
+    by_unit = [p for p in points if p.min_unit_price is not None]
+    if len(by_unit) * 2 >= len(points):
+        insight.basis, points = "unit", by_unit
+    series = insight.points = [
+        SeriesPoint(
+            at=p.observed_at,
+            best=p.min_unit_price if insight.basis == "unit" else p.min_price,
+            domain=p.best_domain,
+            shops=p.n_retailers,
         )
-    series = insight.points
-    if not series:
-        return insight
-    bests = [s.best for s in series]
-    insight.first_seen = series[0].at
-    insight.last = series[-1]
-    insight.prev = series[-2] if len(series) > 1 else None
-    low_point = min(series, key=lambda s: s.best)
-    insight.low, insight.low_at, insight.low_domain = low_point.best, low_point.at, low_point.domain
+        for p in points
+    ]
+    since = series[-1].at - timedelta(days=settings.baseline_window_days)
+    insight.usual = baseline_of([p for p in points[:-1] if p.observed_at >= since])
+    insight.low = min(series, key=lambda s: s.best)
     recent = [s.best for s in series if s.at >= now - timedelta(days=30)]
     insight.avg_30d = mean(recent) if recent else None
-    if insight.prev and insight.prev.best:
-        insight.change_vs_prev_pct = round((insight.last.best - insight.prev.best) / insight.prev.best * 100, 1)
-    slope = _slope_pct_per_step(bests[-TREND_WINDOW:])
+    slope = _slope_pct_per_step([s.best for s in series[-TREND_WINDOW:]])
     if slope is not None:
-        insight.trend_pct_per_check = round(slope, 2)
         insight.trend = (
             "falling" if slope < -TREND_THRESHOLD_PCT else ("rising" if slope > TREND_THRESHOLD_PCT else "flat")
         )
-    domains = Counter(s.domain for s in series if s.domain)
-    if domains:
-        insight.best_domain = domains.most_common(1)[0][0]
+    insight.best_domain = Counter(s.domain for s in series).most_common(1)[0][0]
     return insight
 
 
-def all_item_insights(session: Session, now: datetime) -> list[ItemInsight]:
-    """Every item on the list; bought items keep their history on their own page but are no longer reported."""
-    items = list(session.scalars(select(Item).where(Item.status != "bought").order_by(Item.category, Item.name)))
+def item_insights(session: Session, items: list[Item], settings: Settings, now: datetime) -> dict[int, ItemInsight]:
+    points = _points_of(session, [i.id for i in items])
+    return {item.id: item_insight(points[item.id], item, settings, now) for item in items}
+
+
+def _points_of(session: Session, item_ids: list[int]) -> dict[int, list[PricePoint]]:
+    """Each item's price points, oldest first."""
     by_item: dict[int, list[PricePoint]] = defaultdict(list)
-    for point in session.scalars(select(PricePoint).order_by(PricePoint.observed_at, PricePoint.id)):
+    query = select(PricePoint).where(PricePoint.item_id.in_(item_ids))
+    for point in session.scalars(query.order_by(PricePoint.observed_at, PricePoint.id)):
         by_item[point.item_id].append(point)
-    return [item_insight(session, item, now, by_item.get(item.id, [])) for item in items]
+    return by_item
 
 
 @dataclass
-class RetailerStat:
+class ShopStat:
     domain: str
-    n_offers: int
-    min_price: float
-    avg_price: float
-    last_price: float
+    low: float
+    last: float
     last_seen: datetime
-    wins: int = 0  # checks where this shop had the best price
 
 
-def retailer_breakdown(session: Session, item_id: int, basis: str) -> list[RetailerStat]:
-    observations = list(
-        session.scalars(select(Observation).where(Observation.item_id == item_id).order_by(Observation.observed_at))
+def shop_breakdown(session: Session, item_id: int, basis: str) -> list[ShopStat]:
+    """What each shop asked for the item: its lowest and its latest price, cheapest shop now first."""
+    column = Observation.unit_price if basis == "unit" else Observation.price
+    rows = session.execute(
+        select(Observation.retailer_domain, column, Observation.observed_at)
+        .where(Observation.item_id == item_id, column.is_not(None))
+        .order_by(Observation.observed_at, column.desc())  # of one check, the cheapest counts
     )
-    wins = Counter(p.best_domain for p in session.scalars(select(PricePoint).where(PricePoint.item_id == item_id)))
-    grouped: dict[str, list[Observation]] = defaultdict(list)
-    for obs in observations:
-        value = obs.unit_price if basis == "unit" else obs.price
-        if value is None:
-            continue
-        grouped[obs.retailer_domain].append(obs)
-    stats: list[RetailerStat] = []
-    for domain, rows in grouped.items():
-        values = [(o.unit_price if basis == "unit" else o.price) for o in rows]
-        stats.append(
-            RetailerStat(
-                domain=domain,
-                n_offers=len(rows),
-                min_price=min(values),
-                avg_price=mean(values),
-                last_price=values[-1],
-                last_seen=rows[-1].observed_at,
-                wins=wins.get(domain, 0),
-            )
+    stats: dict[str, ShopStat] = {}
+    for domain, price, at in rows:
+        known = stats.get(domain)
+        stats[domain] = ShopStat(domain, min(price, known.low) if known else price, price, at)
+    return sorted(stats.values(), key=lambda s: (s.last, s.low))
+
+
+# --- the card of a deal -----------------------------------------------------------------------
+
+
+@dataclass
+class ShopOffer:
+    domain: str
+    url: str
+    price: float  # to pay in all
+    value: float  # on the footing of the deal
+    pack_quantity: float | None
+    promo_text: str | None
+    verified: bool
+
+
+@dataclass
+class DealCard:
+    """A deal with what helps to decide: the other shops of the same check, and how it compares with before."""
+
+    deal: Deal
+    item: Item
+    offers: list[ShopOffer]  # the deal first, then the cheapest offer of the next cheapest shops
+    checks: int  # that had a price for the item, this one included
+    low: SeriesPoint | None  # the lowest price before this check
+
+    @property
+    def unit(self) -> str | None:
+        """What `value` and `usual` are per; None when that is the pack."""
+        return (self.deal.unit or "unit") if self.deal.by_unit else None
+
+    @property
+    def is_lowest(self) -> bool:
+        return self.low is not None and self.deal.value <= self.low.best + 1e-9
+
+    @property
+    def saving(self) -> float | None:
+        """What it saves, when being under the usual price is what makes it a deal (not a shop's "van" price)."""
+        usual, off = self.deal.usual, self.deal.discount_pct
+        if not usual or off is None or abs((usual - self.deal.value) / usual * 100 - off) > 0.1:
+            return None
+        return self.deal.saving if self.deal.saving >= 0.01 else None
+
+    @property
+    def on_target(self) -> bool:
+        item, deal = self.item, self.deal
+        return (item.target_price is not None and deal.price <= item.target_price) or (
+            item.target_unit_price is not None
+            and deal.unit_price is not None
+            and deal.unit_price <= item.target_unit_price
         )
-    stats.sort(key=lambda s: (s.min_price, -s.wins))
-    return stats
+
+    def width(self, value: float) -> float:
+        """How long the bar of a price is, in % of the room there is."""
+        longest = max([o.value for o in self.offers] + [self.deal.usual or 0]) * 1.04
+        return round(value / longest * 100, 2)
+
+
+def deal_cards(session: Session, deals: list[tuple[Deal, Item]]) -> list[DealCard]:
+    points = _points_of(session, [item.id for _, item in deals])
+    seen: dict[tuple[int, datetime], list[Observation]] = defaultdict(list)
+    for obs in session.scalars(
+        select(Observation).where(
+            Observation.item_id.in_([item.id for _, item in deals]),
+            Observation.observed_at.in_({deal.last_seen_at for deal, _ in deals}),
+            Observation.confidence >= MIN_CONFIDENCE,
+        )
+    ):
+        seen[obs.item_id, obs.observed_at].append(obs)
+    return [_card(deal, item, points[item.id], seen[item.id, deal.last_seen_at]) for deal, item in deals]
+
+
+def _card(deal: Deal, item: Item, points: list[PricePoint], seen: list[Observation]) -> DealCard:
+    offers = [ShopOffer(deal.retailer_domain, deal.url, deal.price, deal.value, deal.pack_quantity, deal.promo_text, deal.verified)]  # fmt: skip
+    others: dict[str, ShopOffer] = {}
+    for obs in seen:
+        value = obs.unit_price if deal.by_unit else obs.price
+        known = others.get(obs.retailer_domain)
+        if value is not None and obs.retailer_domain != deal.retailer_domain and (not known or value < known.value):
+            others[obs.retailer_domain] = ShopOffer(
+                obs.retailer_domain, obs.url, obs.price, value, obs.pack_quantity, obs.promo_text, obs.verified
+            )
+    offers += sorted(others.values(), key=lambda o: o.value)[: SHOPS_ON_A_CARD - 1]
+
+    before = [
+        SeriesPoint(p.observed_at, price, p.best_domain, p.n_retailers)
+        for p in points
+        if p.observed_at < deal.last_seen_at
+        and (price := p.min_unit_price if deal.by_unit else p.min_price) is not None
+    ]
+    low = min(before, key=lambda p: p.best, default=None)
+    return DealCard(deal=deal, item=item, offers=offers, checks=len(before) + 1, low=low)
+
+
+# --- looking back -----------------------------------------------------------------------------
+
+
+@dataclass
+class LookBack:
+    """What came of it all: what was saved, where was looked and what that used."""
+
+    since: datetime
+    bought: list[tuple[Deal, Item]]
+    left: int  # deals passed on or missed
+    left_saving: float
+    checks: int
+    lookups: int  # searches and page reads
+    prices: int
+    shops_searched: int
+    shops_with_price: int
+    cheapest: list[tuple[str, int]]  # shop and how often it had the best price
+    tokens: list[tuple[datetime, int]]  # the latest checks that kept count, oldest first
+    tokens_per_check: int
+
+    @property
+    def saved(self) -> float:
+        return sum(max(0.0, deal.saving or 0) for deal, _ in self.bought)
+
+
+def look_back(session: Session, past: list[tuple[Deal, Item]]) -> LookBack | None:
+    """The numbers above the past deals; None before the first finished check."""
+    runs = session.scalars(select(Run).where(Run.status.in_(["success", "partial"])).order_by(Run.started_at)).all()
+    if not runs:
+        return None
+    left = [deal for deal, _ in past if deal.status != "bought"]
+    used = [(run.started_at, run.tokens) for run in runs if run.tokens]
+    priced = set(session.scalars(select(Observation.retailer_domain).distinct()))
+    return LookBack(
+        since=runs[0].started_at,
+        bought=[(deal, item) for deal, item in past if deal.status == "bought"],
+        left=len(left),
+        left_saving=sum(max(0.0, deal.saving or 0) for deal in left),
+        checks=len(runs),
+        lookups=sum(run.web_lookups for run in runs),
+        prices=session.scalar(select(func.count()).select_from(Observation)),
+        shops_searched=len(priced | {shop for run in runs for shop in _shops_of(run)}),
+        shops_with_price=len(priced),
+        cheapest=Counter(session.scalars(select(PricePoint.best_domain))).most_common(6),
+        tokens=used[-CHECKS_IN_THE_CHART:],
+        tokens_per_check=round(mean(tokens for _, tokens in used)) if used else 0,
+    )
+
+
+def _shops_of(run: Run) -> set[str]:
+    """The shops a check looked in (a plan from before 25/12/2026 has them in one list per batch)."""
+    groups = json.loads(run.plan_json or "{}").get("groups", [])
+    return {
+        shop
+        for group in groups
+        for shops in (group.get("shops") or {"": group.get("allowed_domains") or []}).values()
+        for shop in shops
+    }

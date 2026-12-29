@@ -218,7 +218,7 @@ SPECS: list[SettingSpec] = [
     SettingSpec(
         "bought_snooze_days",
         "Snooze after buying (days)",
-        "Bought it on a refill (toilet paper, detergent) skips it for this many days. Already bought on a one-off (a charger) moves it to Purchased for good.",
+        "Bought it on a refill (toilet paper, detergent) skips it for this many days. Already bought on a one-off (a charger) moves it to Bought for good.",
         "Deal logic",
         "int",
         min=0,

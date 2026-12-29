@@ -121,9 +121,14 @@ def is_due(item: Item, now: datetime, settings: Settings) -> bool:
     return at is None or at <= now
 
 
+def is_checkable(item: Item, now: datetime, *, everything: bool, settings: Settings) -> bool:
+    """Whether a check may look for it: what is due, or with `everything` all that is watched and not just bought."""
+    return is_due(item, now, settings) or (everything and item.watched and not item.snoozed(now))
+
+
 def _may_ride_along(item: Item, now: datetime, settings: Settings) -> bool:
     """Nearly due, and not skipped because it was bought."""
-    if item.snooze_until and item.snooze_until > now:
+    if item.snoozed(now):
         return False
     return due_at(item, settings) <= now + min(RIDE_ALONG, _interval(item, settings) / 3)
 
@@ -178,7 +183,7 @@ def build_plan(session: Session, settings: Settings, *, now: datetime, force: bo
     enabled = [r for r in retailers if r.status == "enabled"]
     blocked = [r for r in retailers if r.status == "blocked"]
 
-    due = [i for i in items if force or is_due(i, now, settings)]
+    due = [i for i in items if is_checkable(i, now, everything=force, settings=settings)]
     plan.not_due = [i.display_name for i in items if i not in due]
     if not due:
         plan.warnings.append("Nothing is due for a check right now.")

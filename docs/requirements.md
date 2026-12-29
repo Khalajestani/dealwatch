@@ -28,7 +28,7 @@ Followed ENDUR∆NCE's `docs/19-playbook-for-new-apps.md` and TOOL·E's latest s
 | Secrets typed by the owner on the Pi only | `deploy/dealwatch/make-env.sh` |
 | Data can be put back after a fix or an incident, by an agent too | `backup.py` (`restore`), `make pi-restore`, [recovery.md](recovery.md), D26 |
 | Daily scheduled jobs: the price check and the backup | `services/scheduler.py`, daily at 02:30 (D15, D28), backup at 03:00 |
-| The updates there: deals, checks and prices | Deals, History and the item pages (since R5); a Home Screen app (`manifest.webmanifest`, `sw.js`) |
+| The updates there: deals, checks and prices | Today, Past and the item pages; a Home Screen app (`manifest.webmanifest`, `sw.js`) |
 | Claude on the owner's plan, no API key, nothing billed | `services/claude.py`, [assistant.md](assistant.md), D17 to D19 |
 | Ask, by text or voice, with a photo | `/ask`, `services/ask.py`, `ask.md`, D22 |
 | Smart entry with photo, voice or text | Add item, "Say it or snap it", `services/extract.py`, D21 |
@@ -51,11 +51,11 @@ every secret; dates shown dd/mm/yyyy; no em-dashes in UI text or docs.
 
 | Asked | Where |
 |---|---|
-| A subtle sign the last check ran and went well | Deals, the status line (`home.html`) |
-| Alerts for new lower prices | Deals (`queries.live_deals`); price drops that are no deal went with R5 |
-| A place to look up what is being checked | List with status chips (`planner.due_at`); History, last checks |
+| A subtle sign the last check ran and went well | Today, the line on top (`today.html`) |
+| Alerts for new lower prices | Today (`queries.live_deals`); price drops that are no deal went with R5 |
+| A place to look up what is being checked | List with status chips (`planner.due_at`); Past, last checks |
 | Edit that looks like Add, less clutter, only what the search uses | `item_form` in `_macros.html`, `item_new.html`, `item_edit.html`, D27 |
-| Mobile friendly, subtle style and colour | `style.css`, the tab bar in `base.html`, D27 |
+| Mobile friendly, subtle style and colour | `style.css`, the tab bar in `base.html`, D27; the look since R6, D30 |
 
 ## R4. The check before the morning; an Already bought button (17/10/2026)
 
@@ -71,9 +71,9 @@ every secret; dates shown dd/mm/yyyy; no em-dashes in UI text or docs.
 | Nothing else sends Claude requests between 07:30 and the next check | Only the check is scheduled to reach Claude (`scheduler.py`), D28 |
 | Start and end of each check in the log | `runner._execute`, `runner._log_end` |
 | Status active or bought with bought_at, existing items active | `Item.status`, `Item.bought_at`, added by `db.init_db` |
-| One click, no confirmation, wherever items are listed | `bought_button` in `_macros.html` on Deals and List; both on the item page |
+| One click, no confirmation, wherever items are listed | The tick on List, I bought it on Today; both on the item page |
 | Bought items out of the checks, deals and reports | `Item.watched`, `queries.live_deals` |
-| Never deleted; Purchased folded away with the date and Undo | `items.html`, `undo_bought` in `items.apply_action` |
+| Never deleted; Bought for good, folded away with the date and Undo | `items.html`, `undo_bought` in `items.apply_action` |
 | Mark as bought in mail digests | There are none (D23) |
 | Refills skip two months | Bought it, `bought_snooze_days` 60 |
 
@@ -89,11 +89,31 @@ every secret; dates shown dd/mm/yyyy; no em-dashes in UI text or docs.
 
 | Asked | Where |
 |---|---|
-| See deals and dismiss them for now | Deals, Not now; Undo and Bring back (`services/deals.py`), D29 |
+| See deals and dismiss them for now | Today, Not now; Undo and Bring back (`services/deals.py`), D29 |
 | Back only when something changed | 5% cheaper than what you passed at, or a new offer after it ended (`deals._settle`) |
 | Genuinely good deals only | `pricing.assess_offer`, a percentage per priority in Settings |
-| Performance and token usage | Fewer runs (`planner._batches`), shorter instructions (`search.py`), tokens per check in History |
-| Three designs to choose from | Previewed and turned down as a whole (26/12/2026), some parts are good; the look is the next step |
-| A minimal history for comparison and analysis | `Deal`, `PricePoint`, `Observation`; History and its CSV links |
-| Minimal, for a daily or occasional look | Four pages: Deals, List, Add, History |
+| Performance and token usage | Fewer runs (`planner._batches`), shorter instructions (`search.py`), tokens per check on Past |
+| Three designs to choose from | Previewed and turned down (26/12/2026); followed by R6 |
+| A minimal history for comparison and analysis | `Deal`, `PricePoint`, `Observation`; Past and its CSV links |
+| Minimal, for a daily or occasional look | Four pages: Today, List, Past, Add |
 | Later: other apps such as TOOL·E | [roadmap.md](roadmap.md) |
+
+## R6. The look, picked from previews (29/12/2026)
+
+> "I like the option B "One at a time" it's clean and simple [...] perhaps a little more details below the item to give a
+> better insight, also show the name of the shop and also if there are multiple shops before I click... in the "Past" tab,
+> would be nice to be able to click / tab on the top part to show more details / insights as well, like how-many sites
+> were searched, token used and what we saved etc..." Then: "the glance is better, would be good to be able to horizontal
+> scroll the top part check them and and easy option to dismiss like a swap". Then: "always keep the same size weather 1
+> or multiple deals for their images, have the background of the selected item connected to the bottom section to make it
+> look like one peace." And: "Keep the green style and components etc as is, just add 3 alternative colors". "Let's go
+> with Sea".
+
+| Asked | Where |
+|---|---|
+| One deal at a time, all at a glance, scroll the top sideways | The tiles and card on Today (`today.html`, `app.js`) |
+| Dismiss with a swipe | Left is Not now, right is bought; buttons for both, Undo (`leave`, `drag` in `app.js`) |
+| Shop names, several shops, more insight before a click | `insights.deal_cards`, up to 3 shops as bars |
+| Pictures the same size for one deal or many; tile and card one piece | `style.css`, the Today section |
+| Past: tap the top for sites searched, tokens and savings | `insights.look_back`, `past.html` |
+| Colour Sea, light and dark | The tokens at the top of `style.css`, [design-style.md](design-style.md) |

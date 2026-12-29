@@ -161,7 +161,7 @@ def apply_action(session: Session, item: Item, action: Action, settings: Setting
         msg = f"Marked as bought, skipped for {settings.bought_snooze_days} days."
     elif action == "already_bought":
         item.status, item.bought_at, item.last_bought_at = "bought", now, now
-        msg = "Moved to Purchased: no more checks or deals for it."
+        msg = "Moved to Bought for good: no more checks or deals for it."
     elif action == "undo_bought":
         item.status, item.bought_at, item.snooze_until = "active", None, None
         deals.undo_bought(session, item)
