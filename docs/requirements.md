@@ -124,4 +124,5 @@ every secret; dates shown dd/mm/yyyy; no em-dashes in UI text or docs.
 > doesn't have to do them all or any if doesn't add much value. once done with these, do a quick review and implement any
 > bug fixes you may find."
 
-What was done, what was found on the way and what was left out: D31.
+What was done, what was found on the way and what was left out: D31. A day later, after the first check with it: prices
+over twice the usual one no longer count in it ("Yes, release it"), D32.

@@ -58,8 +58,9 @@ process-wide lock. Everything that talks to Claude goes through `services/claude
    (`pricing.quantity_in`: 500 g is 0.5 for an item per kg; what cannot be converted is an unknown pack) and its unit
    price, writes RunItems and updates `last_checked_at`. Items a failed batch did not get to are errors.
 4. `deals.assess_run`: per offer, the usual price (`pricing.baseline_for_item`: median of the best price per check over
-   the window, strictly before this check) and `pricing.assess_offer` decide, per unit against per unit or per pack
-   against per pack; then the deal of each checked item is settled (below). Items the check did not reach keep theirs.
+   the window, strictly before this check, without those far off the others, see `baseline_of`) and
+   `pricing.assess_offer` decide, per unit against per unit or per pack against per pack; then the deal of each checked
+   item is settled (below). Items the check did not reach keep theirs.
 5. Price points (`pricing.record_price_points`), status, tokens used.
 
 ## The life of a deal (`services/deals.py`)

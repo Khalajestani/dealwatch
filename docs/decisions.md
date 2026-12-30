@@ -49,7 +49,7 @@ Raw offers mix cheap and expensive shops, so their median made mediocre prices l
 per check (min, average, median, max, per unit, best offer) is what a person means by "the price that week". Raw
 offers stay for checking and per-shop statistics. Since 14/10/2026 the baseline reads price points only (the
 fallback to raw offers was for data from before price points, and there is none). Since D31 only offers Claude was sure
-of are in them.
+of are in them, and since D32 a best price far off the others does not move the baseline.
 
 ## D9. Charts are server-rendered SVG with a small hover script (14/09/2026)
 
@@ -314,3 +314,20 @@ Considered and not done: paging and grouping in SQL for Past, and sharing one da
 checks and under 100 KB of logs there is nothing to win yet.
 
 To change: `MIN_CONFIDENCE` in `pricing.py`, `QUIET` in `deals.py`, `GRACE` in `scheduler.py`.
+
+## D32. A price far off the others does not move the usual price (30/12/2026)
+
+The first check after D31 looked for tuna in olive oil, an item without a brand, and only found one of 5.17 a tin. It
+usually is 1.89. One more check like that, and a normal tin would have been "46% under its usual 3.53".
+
+- **The usual price is the median of the best prices that belong together**: the largest group in which none is over
+  twice another, the cheapest of equal ones. Nothing stored changes, so the dear tin is still in the chart and on the
+  item page as what that check found.
+- **Not dropped one by one as they come in**, which was the first idea. An item whose history starts in a 1+1 offer, or
+  whose price really goes up, would shut out its own normal price for up to 90 days. In simulated histories that missed
+  50 to 58% of the real deals in those two cases, against 36% before. The group more than halves the false deals and
+  misses about as many real ones as before.
+- **What remains**: when more checks in the window found the dear one than the normal one, the dear one is the usual
+  price. A brand on the item prevents that.
+
+To change: `FAR_OFF` in `pricing.py`.

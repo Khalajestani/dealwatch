@@ -18,6 +18,7 @@ from ..settings import Settings
 MIN_CONFIDENCE = 0.5  # below this an offer is remembered, but it is never a deal and does not count in the prices
 SOLID_HISTORY = 3  # checks after which the item's own history alone decides
 THIN_HISTORY_PCT = 25.0  # until then the discount has to be this big, whatever the priority
+FAR_OFF = 2.0  # times the others: beyond this it is another product or a misread pack, not the usual price
 _CONVERT = {("g", "kg"): 0.001, ("kg", "g"): 1000, ("ml", "l"): 0.001, ("l", "ml"): 1000}
 
 
@@ -39,10 +40,10 @@ def unit_price(price: float | None, pack_quantity: float | None) -> float | None
 
 @dataclass
 class Baseline:
-    value: float | None = None  # median comparable price in the window
+    value: float | None = None  # the usual price, see `baseline_of`
     basis: str | None = None  # "unit" | "pack"
-    n: int = 0
-    lowest: float | None = None
+    n: int = 0  # checks it comes from
+    lowest: float | None = None  # of all checks in the window
 
     def comparable(self, price: float, unit_price_value: float | None) -> float | None:
         """The offer's price on the same footing as this one, None when it cannot be compared."""
@@ -50,9 +51,9 @@ class Baseline:
 
 
 def baseline_for_item(session: Session, item: Item, *, before: datetime, window_days: int) -> Baseline:
-    """The item's normal price: median of the best price seen per check (price points) inside the window, strictly
-    before `before`, so a check never compares against itself. Per unit when the history has unit prices (fair
-    across pack sizes), else per pack."""
+    """The item's normal price, from the best price seen per check (price points) inside the window, strictly before
+    `before`, so a check never compares against itself. Per unit when the history has unit prices (fair across pack
+    sizes), else per pack."""
     since = before - timedelta(days=window_days)
     points = session.scalars(
         select(PricePoint).where(
@@ -64,11 +65,17 @@ def baseline_for_item(session: Session, item: Item, *, before: datetime, window_
 
 
 def baseline_of(points: Sequence[PricePoint], unit: str | None, basis: str) -> Baseline:
+    """The median of the best prices that belong together: the largest group in which none is over twice another, the
+    cheapest of equal ones. So a check that only found a dear brand, or misread a pack, does not move it, and a price
+    that really went up takes over once most checks have it."""
     values = [p.per_unit(unit) if basis == "unit" else p.min_price for p in points]
-    values = [v for v in values if v is not None]
+    values = sorted(v for v in values if v is not None)
     if not values:
         return Baseline()
-    return Baseline(value=round(median(values), 4), basis=basis, n=len(values), lowest=min(values))
+    rounding = 0.0002  # unit prices have four decimals: half of 0.5317 is 0.2658
+    groups = [[v for v in values if low <= v <= low * FAR_OFF + rounding] for low in values]
+    usual = max(groups, key=len)
+    return Baseline(value=round(median(usual), 4), basis=basis, n=len(usual), lowest=values[0])
 
 
 def deal_bar(item_priority: str, baseline: Baseline, settings: Settings) -> float:

@@ -49,7 +49,7 @@ judged against each item's own price history, are shown. Not now puts one away u
 | Which items are checked and how they are batched | `services/planner.py` (`is_due`, `build_plan`) |
 | The Claude run for a batch, its instructions and `record_item` | `services/search.py` |
 | Plan-only run, web policy hook, errors as sentences | `services/claude.py` |
-| What counts as a deal, and in the usual price | `services/pricing.py` (`assess_offer`, `deal_bar`, `baseline_for_item`, `record_price_points`), D31 |
+| What counts as a deal, and in the usual price | `services/pricing.py` (`assess_offer`, `deal_bar`, `baseline_of`, `record_price_points`), D31, D32 |
 | Not now, back again, bought, ended | `services/deals.py` (`_settle`, `dismiss`, `restore`), D29, D31 |
 | A check from plan to deals, domain filter, stopping on the limit, cut off by a restart | `services/runner.py` |
 | Smart entry | `services/extract.py`, `templates/item_new.html`, `item_review.html` |

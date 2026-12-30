@@ -197,6 +197,20 @@ def test_a_price_claude_was_not_sure_of_is_kept_but_never_counts(session_factory
         assert latest_best_offers(s, [towels.id])[towels.id].price == 6.80
 
 
+def test_a_check_that_only_finds_a_dear_brand_makes_no_deal_of_the_normal_price(session_factory):
+    """Tuna in olive oil, €1.89 a tin: two checks that only found one of €5.17 made it "46% under its usual €3.53"."""
+    with session_factory() as s:
+        item = s.scalar(select(Item).where(Item.name == "Kitchen towels"))
+        item.target_price = item.target_unit_price = None
+        _add_points(s, item.id, [1.89, 1.89], start=NOW - timedelta(days=74))
+    for week, (each, usual) in enumerate([(5.17, None), (5.17, None), (1.89, None), (1.20, 1.89)]):
+        at = NOW + timedelta(days=7 * week)
+        found = [offer("https://www.ah.nl/1", round(each * 8, 2), 8)]
+        execute_run(session_factory, Shelf(Kitchen=found), now=at, force=True)
+        with session_factory() as s:
+            assert [deal.usual for deal, _ in live_deals(s, at)] == ([usual] if usual else []), (week, each)
+
+
 def test_charts():
     points = [(NOW - timedelta(days=7 * i), 1.0 + 0.1 * i) for i in range(4)][::-1]
     chart = price_chart(points, 1.25, lambda v: f"€{v:.2f}")

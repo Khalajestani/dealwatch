@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
 from dealwatch.models import Item, PricePoint, Run
-from dealwatch.services.pricing import Baseline, assess_offer, baseline_for_item, quantity_in, unit_price
+from dealwatch.services.pricing import Baseline, assess_offer, baseline_for_item, baseline_of, quantity_in, unit_price
 from dealwatch.settings import Settings
 
 
@@ -84,6 +84,21 @@ def test_a_target_is_always_worth_telling_but_an_unsure_price_never():
     assert a.is_deal and a.under_target and a.reason == "At or under your target of €0.80/roll"
     assert _assess(4.50, usual=4.60, target_price=4.50, unit=None).is_deal
     assert not _assess(5.37, 0.17, sure=0.35, usual=0.45).is_deal
+
+
+def _usual(*best, basis="unit"):
+    baseline = baseline_of([PricePoint(min_unit_price=price, min_price=price) for price in best], None, basis)
+    return baseline.value, baseline.n
+
+
+def test_a_price_far_off_the_others_does_not_move_the_usual_one():
+    assert _usual(1.89, 1.89, 5.17) == (1.89, 2), "a check that only found a dear brand"
+    assert _usual(1.89, 5.17, 1.89, 5.17) == (1.89, 2), "as often as not: what it can be had for counts"
+    assert _usual(15.50, 5.60, 5.80, basis="pack") == (5.70, 2), "per pack too"
+    assert _usual(0.27, 0.71, 0.65, 0.75) == (0.71, 3), "a misread pack"
+    assert _usual(2.00, 2.00, 4.40, 4.40, 4.40) == (4.40, 3), "it really went up: most checks say so"
+    assert _usual(0.5317, 0.2658, 0.5317) == (0.5317, 3), "1+1 free is the same product"
+    assert _usual() == (None, 0)
 
 
 def test_baseline_median_and_window(session_factory):
