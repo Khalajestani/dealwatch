@@ -93,11 +93,13 @@ def _usual(*best, basis="unit"):
 
 def test_a_price_far_off_the_others_does_not_move_the_usual_one():
     assert _usual(1.89, 1.89, 5.17) == (1.89, 2), "a check that only found a dear brand"
-    assert _usual(1.89, 5.17, 1.89, 5.17) == (1.89, 2), "as often as not: what it can be had for counts"
+    assert _usual(1.89, 5.17, 1.99, 5.17) == (1.94, 2), "as often as not: what it can be had for counts"
     assert _usual(15.50, 5.60, 5.80, basis="pack") == (5.70, 2), "per pack too"
     assert _usual(0.27, 0.71, 0.65, 0.75) == (0.71, 3), "a misread pack"
     assert _usual(2.00, 2.00, 4.40, 4.40, 4.40) == (4.40, 3), "it really went up: most checks say so"
-    assert _usual(0.5317, 0.2658, 0.5317) == (0.5317, 3), "1+1 free is the same product"
+    assert _usual(0.50, 1.05, 1.00) == (1.00, 3), "1+1 free is the same product, also when shops differ a little"
+    assert _usual(0.50, 0.50, 1.00, 1.05) == (0.75, 4), "so the next 1+1 is still well under it"
+    assert _usual(0.0013, 0.0006, 0.0013) == (0.0013, 3), "1+1 on a cheap litre, rounded per ml"
     assert _usual() == (None, 0)
 
 

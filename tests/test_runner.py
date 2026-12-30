@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import date, datetime, timedelta
 
@@ -127,6 +128,7 @@ def test_what_a_check_found_before_a_restart_counts(session_factory):
             run, points, found = record(s)
             assert (run.status, run.error) == ("partial", "interrupted by a restart") and run.finished_at
             assert points and found and run.deal_count == len(found)
+            assert len(json.loads(run.log_json)["lookups"]["1"]) == run.web_lookups == 6, "and what it looked up"
             assert kept in (None, (points, found))
             kept = (points, found)
             missed = [i for i in s.scalars(select(Item)) if i.last_checked_at != later]

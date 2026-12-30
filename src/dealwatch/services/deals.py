@@ -36,7 +36,8 @@ _COPIED = (
 
 
 def assess_run(session: Session, run: Run, settings: Settings) -> None:
-    """Judge the check's offers and settle the deal of every item it checked. Items it did not reach keep theirs."""
+    """Judge the check's offers and settle the deal of every item it checked. Items it did not reach keep theirs, and one
+    bought while the check ran is left as the purchase left it: what was found is not a deal you missed."""
     offers: dict[int, list[Observation]] = defaultdict(list)
     for obs in session.scalars(select(Observation).where(Observation.run_id == run.id)):
         offers[obs.item_id].append(obs)
@@ -50,6 +51,9 @@ def assess_run(session: Session, run: Run, settings: Settings) -> None:
     for item in checked.all():
         deal = _best_deal(session, item, offers[item.id], run.started_at, settings)
         found += deal is not None
+        # Only while it is running: a check that `migrate.py` replays also sees what was bought long after it.
+        if run.status == "running" and item.last_bought_at and item.last_bought_at >= run.started_at:
+            continue
         _settle(session, item, deal, run.started_at, settings)
     run.deal_count = found
     session.commit()
@@ -90,8 +94,6 @@ def latest(session: Session, item_id: int) -> Deal | None:
 
 def _settle(session: Session, item: Item, found: Observation | None, at: datetime, settings: Settings) -> None:
     last = latest(session, item.id)
-    if last and last.status == "bought" and last.decided_at >= at:
-        return  # bought while the check ran
     if last and last.ended_at is None and last.is_over(_today(at, settings)):
         last.ended_at = datetime.combine(last.valid_until + timedelta(days=1), time.min)  # not when it was noticed
     live = last if last and last.ended_at is None else None

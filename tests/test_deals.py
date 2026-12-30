@@ -202,8 +202,12 @@ def test_buying_closes_the_deal_and_undo_opens_it(shop, monkeypatch, action):
     assert len(shop.open()) == 1
 
 
-def test_bought_while_a_check_runs_stays_bought(shop, monkeypatch):
-    shop.check(5.0)
+@pytest.mark.parametrize("before, after", [("open", ["bought"]), ("set aside", ["dismissed"]), ("no deal", [])])
+def test_what_you_buy_while_a_check_runs_is_not_a_deal_you_missed(shop, monkeypatch, before, after):
+    if before != "no deal":
+        shop.check(5.0)
+    if before == "set aside":
+        shop.dismiss(monkeypatch)
     search = shop.search_group
 
     def buying_meanwhile(group, settings, today):
@@ -213,9 +217,10 @@ def test_bought_while_a_check_runs_stays_bought(shop, monkeypatch):
         return search(group, settings, today)
 
     monkeypatch.setattr(shop, "search_group", buying_meanwhile)
-    shop.check(5.0)
+    shop.check(4.0)  # also clearly cheaper than what was set aside
     with shop.factory() as s:
-        assert [d.status for d in s.scalars(select(Deal))] == ["bought"], "the same offer is not a deal you missed"
+        found = s.scalars(select(Deal)).all()
+        assert [d.status for d in found] == after and all(d.ended_at for d in found)
 
 
 def test_buying_what_you_had_set_aside_is_not_that_deal(shop, monkeypatch):

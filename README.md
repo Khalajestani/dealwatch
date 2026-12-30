@@ -35,7 +35,7 @@ app on the iPhone. Claude runs on your Claude plan: no API key, nothing billed p
 3. **Judge**: offers from other sites are dropped, prices per unit computed, and each offer compared with what the item
    usually costs. It is a deal from 10% under that for a need, 20% for stock up and 30% for a wishlist item (Settings),
    or at your target price. Offers Claude was not sure of are kept, but they are never a deal and do not count in the
-   usual price. Nor does a price far off the others (over twice as high, or under half): mostly another brand.
+   usual price. Nor does a price far off the others (well over twice as high, or well under half): mostly another brand.
 4. **Settle**: each item has at most one live deal. It opens, refreshes, stays put away after Not now, or ends.
 5. **Remember**: one price point per item per check, from the offers Claude was sure of, and one row per deal with what
    you did with it.

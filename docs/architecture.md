@@ -56,7 +56,8 @@ process-wide lock. Everything that talks to Claude goes through `services/claude
 3. `_persist_group`: drops offers whose URL is outside the batch's shops or from a blocked shop (the shop is
    read from the address, never from what the model calls it), stores the rest with the pack in the item's unit
    (`pricing.quantity_in`: 500 g is 0.5 for an item per kg; what cannot be converted is an unknown pack) and its unit
-   price, writes RunItems and updates `last_checked_at`. Items a failed batch did not get to are errors.
+   price, writes RunItems and the log so far, and updates `last_checked_at`. Items a failed batch did not get to are
+   errors.
 4. `deals.assess_run`: per offer, the usual price (`pricing.baseline_for_item`: median of the best price per check over
    the window, strictly before this check, without those far off the others, see `baseline_of`) and
    `pricing.assess_offer` decide, per unit against per unit or per pack against per pack; then the deal of each checked
@@ -72,8 +73,9 @@ An item has at most one live deal. After each check of that item:
 - **None was found**: the live one ends, unless the shop gave an end date that has not passed. Then it ends on that date.
 
 Bring back shows the offer as the last check saw it, not as you passed it. Bought (page, list or Ask) closes an open deal
-as bought and just ends one you had set aside; Undo within a day takes that back. The pages read `queries.live_deals` and
-`queries.past_deals`. End dates are held against the date in the time zone from Settings.
+as bought and just ends one you had set aside; Undo within a day takes that back. A check leaves alone what was bought
+while it ran. The pages read `queries.live_deals` and `queries.past_deals`. End dates are held against the date in the
+time zone from Settings.
 
 ## Claude (`services/claude.py`)
 

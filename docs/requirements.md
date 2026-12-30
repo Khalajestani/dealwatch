@@ -125,4 +125,5 @@ every secret; dates shown dd/mm/yyyy; no em-dashes in UI text or docs.
 > bug fixes you may find."
 
 What was done, what was found on the way and what was left out: D31. A day later, after the first check with it: prices
-over twice the usual one no longer count in it ("Yes, release it"), D32.
+over twice the usual one no longer count in it ("Yes, release it"), D32. A second review the same day, again as
+suggestions ("only make changes and improvements you think has high impact"): D33.

@@ -160,8 +160,8 @@ def _match_retailer(domain: str, retailers: list[Retailer]) -> Retailer | None:
 def _persist_group(
     session: Session, run_id: int, group: PlannedGroup, result: GroupSearchResult, log_data: dict, now: datetime
 ) -> None:
-    """Store what the batch recorded. Items it did not get to are errors when the batch failed (they stay due),
-    and not found when it finished without them."""
+    """Store what the batch recorded, with the log so far. Items it did not get to are errors when the batch failed
+    (they stay due), and not found when it finished without them."""
     run = session.get(Run, run_id)
     run.web_lookups += len(result.lookups)
     run.tokens += result.tokens
@@ -238,6 +238,7 @@ def _persist_group(
         run.items_found += 1 if kept else 0
         run.items_checked += 1
         item.last_checked_at = now
+    run.log_json = json.dumps(log_data, ensure_ascii=False)
     session.commit()
 
 
@@ -250,5 +251,4 @@ def _finalize(session: Session, run: Run, log_data: dict) -> None:
         run.status = "partial"
     else:
         run.status = "success"
-    run.log_json = json.dumps(log_data, ensure_ascii=False)
     session.commit()

@@ -321,13 +321,37 @@ The first check after D31 looked for tuna in olive oil, an item without a brand,
 usually is 1.89. One more check like that, and a normal tin would have been "46% under its usual 3.53".
 
 - **The usual price is the median of the best prices that belong together**: the largest group in which none is over
-  twice another, the cheapest of equal ones. Nothing stored changes, so the dear tin is still in the chart and on the
-  item page as what that check found.
+  twice another (2.15 times since D33), the cheapest of equal ones. Nothing stored changes, so the dear tin is still in
+  the chart and on the item page as what that check found.
 - **Not dropped one by one as they come in**, which was the first idea. An item whose history starts in a 1+1 offer, or
   whose price really goes up, would shut out its own normal price for up to 90 days. In simulated histories that missed
   50 to 58% of the real deals in those two cases, against 36% before. The group more than halves the false deals and
   misses about as many real ones as before.
 - **What remains**: when more checks in the window found the dear one than the normal one, the dear one is the usual
   price. A brand on the item prevents that.
+
+To change: `FAR_OFF` in `pricing.py`.
+
+## D33. A second review: room around 1+1, buying during a check, a log that survives a restart (30/12/2026)
+
+Another agent's review (R7), of which only what makes a clear difference was done. Each point was first tried on the
+newest backup of the Pi and in simulated histories.
+
+- **1+1 free stays with the normal price.** D32 drew the line at exactly twice, which is where 1+1 lies, so shops that
+  differ a little split a product from itself: after 0.50, 0.50, 1.00 and 1.05 the usual price was 0.50, and the next 1+1
+  was no deal. Now up to 2.15 times belongs together. In simulated histories with a 1+1 now and then that misses 3% of the
+  real deals instead of 6%, with hardly more false ones.
+- **What you buy while a check runs is not a deal you missed**, also when it had no deal yet or one you had set aside. D31
+  covered an open one only. For the others the check opened a new deal, hidden while the item is skipped and later "left on
+  the table" on Past.
+- **The log is stored with each batch**, so Past also shows what a check cut off by a restart had searched.
+
+Considered and not done:
+
+- **Of two groups of the same size, the one with the closest prices.** A dear brand costs the same every time while the
+  normal price differs per shop, so the dear one would win: 1.89, 1.99, 5.17 and 5.17 made a normal tin "63% under".
+- **Per unit only once half of the checks have a unit price**, as on the item page. None of the 30 sure offers so far
+  lacked one. It does happen after an item's unit is changed, and then 4 rolls would be set against a pack of 8: dearer
+  ones became a deal and a real deal was missed.
 
 To change: `FAR_OFF` in `pricing.py`.

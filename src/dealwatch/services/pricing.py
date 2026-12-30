@@ -18,7 +18,7 @@ from ..settings import Settings
 MIN_CONFIDENCE = 0.5  # below this an offer is remembered, but it is never a deal and does not count in the prices
 SOLID_HISTORY = 3  # checks after which the item's own history alone decides
 THIN_HISTORY_PCT = 25.0  # until then the discount has to be this big, whatever the priority
-FAR_OFF = 2.0  # times the others: beyond this it is another product or a misread pack, not the usual price
+FAR_OFF = 2.15  # times the others: 1+1 free and a little between shops; beyond it another product or a misread pack
 _CONVERT = {("g", "kg"): 0.001, ("kg", "g"): 1000, ("ml", "l"): 0.001, ("l", "ml"): 1000}
 
 
@@ -65,14 +65,14 @@ def baseline_for_item(session: Session, item: Item, *, before: datetime, window_
 
 
 def baseline_of(points: Sequence[PricePoint], unit: str | None, basis: str) -> Baseline:
-    """The median of the best prices that belong together: the largest group in which none is over twice another, the
-    cheapest of equal ones. So a check that only found a dear brand, or misread a pack, does not move it, and a price
-    that really went up takes over once most checks have it."""
+    """The median of the best prices that belong together: the largest group in which none is over `FAR_OFF` times
+    another, the cheapest of equal ones. So a check that only found a dear brand, or misread a pack, does not move it,
+    and a price that really went up takes over once most checks have it."""
     values = [p.per_unit(unit) if basis == "unit" else p.min_price for p in points]
     values = sorted(v for v in values if v is not None)
     if not values:
         return Baseline()
-    rounding = 0.0002  # unit prices have four decimals: half of 0.5317 is 0.2658
+    rounding = 0.0002  # unit prices have four decimals: half of 0.0013 is 0.0006
     groups = [[v for v in values if low <= v <= low * FAR_OFF + rounding] for low in values]
     usual = max(groups, key=len)
     return Baseline(value=round(median(usual), 4), basis=basis, n=len(usual), lowest=values[0])
